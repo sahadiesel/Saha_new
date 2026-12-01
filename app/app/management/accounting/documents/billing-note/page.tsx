@@ -7,10 +7,6 @@ import { useAuth } from '@/context/auth-context';
 import { useFirebase, useDoc } from '@/firebase';
 import { useToast } from '@/hooks/use-toast';
 import {
-  collection,
-  query,
-  where,
-  getDocs,
   doc,
   getDoc,
   setDoc,
@@ -38,9 +34,8 @@ import {
   billingRowCollectBucketInvoices,
   billingInvoicesForNoteCreate,
   billingRowFallbackCustomer,
-  fetchDeferredRollInDocuments,
-  excludeInvoicesDeferredToFutureMonth,
-  isUnpaidBillingCandidate,
+  loadUnpaidBillingInvoicesForMonth,
+  isInvoiceDeferredInMonth,
   customerForBillingNoteDocument,
   appendBillingNoteLinkToInvoiceBatch,
   unanimousBillingNoteId,
@@ -179,23 +174,13 @@ function BillingNoteBatchTab() {
       const startDate = startOfMonth(currentMonth);
       const endDate = endOfMonth(currentMonth);
 
-      const invoicesQuery = query(
-        collection(db, 'documents'),
-        where('docDate', '>=', format(startDate, 'yyyy-MM-dd')),
-        where('docDate', '<=', format(endDate, 'yyyy-MM-dd'))
+      const unpaidInvoices = await loadUnpaidBillingInvoicesForMonth(
+        db,
+        monthId,
+        format(startDate, 'yyyy-MM-dd'),
+        format(endDate, 'yyyy-MM-dd'),
+        activeBillingRun
       );
-      
-      const invoicesSnap = await getDocs(invoicesQuery);
-      const allDocs = invoicesSnap.docs.map(d => ({ id: d.id, ...d.data() } as Document));
-
-      const inMonthUnpaid = allDocs.filter(isUnpaidBillingCandidate);
-      const fromRange = excludeInvoicesDeferredToFutureMonth(inMonthUnpaid, monthId);
-      const rollIn = await fetchDeferredRollInDocuments(db, monthId);
-      const byId = new Map<string, Document>();
-      for (const inv of [...fromRange, ...rollIn]) {
-        if (!byId.has(inv.id)) byId.set(inv.id, inv);
-      }
-      const unpaidInvoices = Array.from(byId.values());
 
       const groupedByCustomer: Record<string, { customer: Customer; invoices: Document[] }> = {};
       const docNoCount: Record<string, number> = {};
@@ -238,7 +223,7 @@ function BillingNoteBatchTab() {
             warnings.push(`ชื่อในบิล ${inv.docNo} ไม่ตรงกับชื่อปัจจุบันของลูกค้า`);
           }
 
-          if (activeBillingRun?.deferredInvoices?.[inv.id]) {
+          if (isInvoiceDeferredInMonth(inv, monthId, activeBillingRun)) {
             deferredInvoices.push(inv);
           } else if (activeBillingRun?.separateInvoiceGroups?.[inv.id]) {
             const groupKey = activeBillingRun.separateInvoiceGroups[inv.id];
@@ -569,7 +554,8 @@ function BillingNoteBatchTab() {
     const groupInvoicesForCreate = billingInvoicesForNoteCreate(
       targetCustomerData,
       customerData,
-      freshRun as BillingRun | null
+      freshRun as BillingRun | null,
+      monthId
     );
 
     let hasError = false;
@@ -741,7 +727,7 @@ function BillingNoteBatchTab() {
         await refreshBillingRunAfterWrite();
         toast({
           title: "สร้างใบวางบิลแล้ว",
-          description: `รวม ${billingInvoicesForNoteCreate(data, customerData, billingRun).length} ใบในใบวางบิล`,
+          description: `รวม ${billingInvoicesForNoteCreate(data, customerData, billingRun, monthId).length} ใบในใบวางบิล`,
         });
       } else if (result.error && result.error !== "Already created") {
         toast({ variant: "destructive", title: "สร้างใบวางบิลไม่สำเร็จ", description: result.error });
@@ -768,7 +754,7 @@ function BillingNoteBatchTab() {
         await refreshBillingRunAfterWrite();
         toast({
           title: "สร้างใบวางบิลแล้ว",
-          description: `รวม ${billingInvoicesForNoteCreate(billingTaxPick.row, customerData, billingRun).length} ใบในใบวางบิล`,
+          description: `รวม ${billingInvoicesForNoteCreate(billingTaxPick.row, customerData, billingRun, monthId).length} ใบในใบวางบิล`,
         });
         setBillingTaxPick(null);
       } else if (result.error && result.error !== "Already created") {

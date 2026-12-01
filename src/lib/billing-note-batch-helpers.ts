@@ -2,6 +2,7 @@ import {
   collection,
   deleteField,
   doc,
+  getDoc,
   getDocs,
   query,
   serverTimestamp,
@@ -364,22 +365,45 @@ export function billingRowCollectBucketInvoices(
   );
 }
 
-/** บิลที่จะใส่ในใบวางบิลเมื่อกดสร้าง — รวมทุกใบใน bucket (หลังรวมกลุ่ม) */
+/** เลื่อนเดือน YYYY-MM */
+export function shiftBillingMonthId(monthId: string, deltaMonths: number): string {
+  const [ys, ms] = monthId.split("-");
+  const y = Number(ys);
+  const m = Number(ms);
+  if (!y || !m) return monthId;
+  const d = new Date(y, m - 1 + deltaMonths, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+/** บิลที่ถูกเลื่อนออกจากเดือนนี้ — ยังแสดงในเดือนต้นทางเป็น “เลื่อน” ไม่ใส่ใบวางบิล */
+export function isInvoiceDeferredInMonth(
+  inv: Document,
+  monthId: string,
+  billingRun?: Pick<BillingRun, "deferredInvoices"> | null
+): boolean {
+  if (billingRun?.deferredInvoices?.[inv.id]) return true;
+  if (!monthId) return false;
+  const until = String(inv.billingDeferUntilMonth || "").trim();
+  return Boolean(until && until > monthId);
+}
+
+/** บิลที่จะใส่ในใบวางบิลเมื่อกดสร้าง — รวมทุกใบใน bucket (หลังรวมกลุ่ม) ไม่รวมบิลที่เลื่อน */
 export function billingInvoicesForNoteCreate(
   targetRow: BillingTableRow,
   allRows: BillingTableRow[],
-  billingRun?: Pick<BillingRun, 'deferredInvoices' | 'separateInvoiceGroups'> | null
+  billingRun?: Pick<BillingRun, 'deferredInvoices' | 'separateInvoiceGroups'> | null,
+  monthId?: string
 ): Document[] {
-  const deferred = billingRun?.deferredInvoices || {};
   const separate = billingRun?.separateInvoiceGroups || {};
+  const skipDeferred = (inv: Document) => isInvoiceDeferredInMonth(inv, monthId || "", billingRun);
 
   if (targetRow.splitInvoiceGroupKey) {
-    return targetRow.includedInvoices.filter((inv) => !deferred[inv.id]);
+    return targetRow.includedInvoices.filter((inv) => !skipDeferred(inv));
   }
 
   const bucket = billingTargetBucket(targetRow);
   return billingRowCollectBucketInvoices(bucket, allRows).filter(
-    (inv) => !deferred[inv.id] && !separate[inv.id]
+    (inv) => !skipDeferred(inv) && !separate[inv.id]
   );
 }
 
@@ -483,24 +507,146 @@ export function billingRowMatchesTarget(
   return targetBucket === rowBucket && targetSplit === rowSplit;
 }
 
-/** บิลที่ถูกเลื่อนไปวางเดือน monthId (ดึงเพิ่มจากเอกสาร) */
-export async function fetchDeferredRollInDocuments(db: Firestore, monthId: string): Promise<Document[]> {
-  const q = query(collection(db, 'documents'), where('billingDeferUntilMonth', '==', monthId));
-  const snap = await getDocs(q);
-  return snap.docs
-    .map((d) => ({ id: d.id, ...d.data() } as Document))
-    .filter((doc) => isUnpaidBillingCandidate(doc));
+function canRollInDeferredInvoice(
+  inv: Document,
+  monthId: string,
+  fromPreviousRun = false
+): boolean {
+  if (["PAID", "CANCELLED", "REJECTED"].includes(inv.status)) return false;
+  if (String(inv.billingNoteId || "").trim()) return false;
+  const until = String(inv.billingDeferUntilMonth || "").trim();
+  if (until && until > monthId) return false;
+  if (fromPreviousRun) return true;
+  return isUnpaidBillingCandidate(inv);
 }
 
-/** ซ่อนบิลในเดือนนี้ที่เลื่อนไปเดือนถัดไปแล้ว (billingDeferUntilMonth เป็นเดือนหลัง monthId) */
+/** บิลที่ถูกเลื่อนมาวางเดือน monthId — จากฟิลด์เอกสาร + รันเดือนก่อน (กรณีฟิลด์ไม่ถูกเขียน) */
+export async function fetchDeferredRollInDocuments(db: Firestore, monthId: string): Promise<Document[]> {
+  const byId = new Map<string, Document>();
+
+  try {
+    const q = query(collection(db, "documents"), where("billingDeferUntilMonth", "==", monthId));
+    const snap = await getDocs(q);
+    for (const d of snap.docs) {
+      const inv = { id: d.id, ...d.data() } as Document;
+      if (canRollInDeferredInvoice(inv, monthId)) byId.set(inv.id, inv);
+    }
+  } catch {
+    /* query อาจพลาดได้ — ยังดึงจากรันเดือนก่อน */
+  }
+
+  const prevMonthId = shiftBillingMonthId(monthId, -1);
+  try {
+    const prevSnap = await getDoc(doc(db, "billingRuns", prevMonthId));
+    if (prevSnap.exists()) {
+      const prev = prevSnap.data() as BillingRun;
+      const ids = Object.entries(prev.deferredInvoices || {})
+        .filter(([, flagged]) => flagged)
+        .map(([id]) => id);
+      await Promise.all(
+        ids.map(async (id) => {
+          if (byId.has(id)) return;
+          const d = await getDoc(doc(db, "documents", id));
+          if (!d.exists()) return;
+          const inv = { id: d.id, ...d.data() } as Document;
+          if (canRollInDeferredInvoice(inv, monthId, true)) byId.set(inv.id, inv);
+        })
+      );
+    }
+  } catch {
+    /* ignore missing previous run */
+  }
+
+  return Array.from(byId.values());
+}
+
+/**
+ * เดือนต้นทางต้องยังโชว์บิลที่เลื่อน (นับ “บิลที่เลื่อนไป”)
+ * ห้ามตัดออกจากลิสต์ — ใช้ isInvoiceDeferredInMonth ตอนแยกแถว
+ */
 export function excludeInvoicesDeferredToFutureMonth(
   invoices: Document[],
-  monthId: string
+  _monthId: string
 ): Document[] {
-  return invoices.filter((inv) => {
-    const d = inv.billingDeferUntilMonth;
-    if (d && d > monthId) return false;
-    return true;
+  return invoices;
+}
+
+/** เติม billingDeferUntilMonth ให้บิลที่เลื่อนในรัน แต่เอกสารยังไม่มีฟิลด์ */
+export async function healBillingDeferUntilMonth(
+  db: Firestore,
+  args: {
+    monthId: string;
+    invoices: Document[];
+    billingRun?: Pick<BillingRun, "deferredInvoices"> | null;
+  }
+): Promise<Document[]> {
+  const nextMonthId = shiftBillingMonthId(args.monthId, 1);
+  const updates: { id: string; until: string }[] = [];
+
+  const nextDocs = args.invoices.map((inv) => {
+    const markedHere = Boolean(args.billingRun?.deferredInvoices?.[inv.id]);
+    const until = String(inv.billingDeferUntilMonth || "").trim();
+    if (markedHere && (!until || until <= args.monthId)) {
+      updates.push({ id: inv.id, until: nextMonthId });
+      return { ...inv, billingDeferUntilMonth: nextMonthId };
+    }
+    const docMonth = String(inv.docDate || "").slice(0, 7);
+    if (
+      !until &&
+      !markedHere &&
+      docMonth &&
+      docMonth < args.monthId &&
+      canRollInDeferredInvoice(inv, args.monthId)
+    ) {
+      updates.push({ id: inv.id, until: args.monthId });
+      return { ...inv, billingDeferUntilMonth: args.monthId };
+    }
+    return inv;
+  });
+
+  if (updates.length === 0) return nextDocs;
+  try {
+    const batch = writeBatch(db);
+    for (const u of updates) {
+      batch.update(doc(db, "documents", u.id), {
+        billingDeferUntilMonth: u.until,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch {
+    /* อ่านรอบนี้ยังใช้ค่าในหน่วยความจำได้ */
+  }
+  return nextDocs;
+}
+
+/** บิลเครดิตที่ยังไม่ชำระในเดือนนี้ + บิลที่เลื่อนมาจากเดือนก่อน */
+export async function loadUnpaidBillingInvoicesForMonth(
+  db: Firestore,
+  monthId: string,
+  dateStart: string,
+  dateEnd: string,
+  billingRun?: Pick<BillingRun, "deferredInvoices"> | null
+): Promise<Document[]> {
+  const invoicesQuery = query(
+    collection(db, "documents"),
+    where("docDate", ">=", dateStart),
+    where("docDate", "<=", dateEnd)
+  );
+  const invoicesSnap = await getDocs(invoicesQuery);
+  const inMonthUnpaid = invoicesSnap.docs
+    .map((d) => ({ id: d.id, ...d.data() } as Document))
+    .filter(isUnpaidBillingCandidate);
+
+  const rollIn = await fetchDeferredRollInDocuments(db, monthId);
+  const byId = new Map<string, Document>();
+  for (const inv of [...inMonthUnpaid, ...rollIn]) {
+    if (!byId.has(inv.id)) byId.set(inv.id, inv);
+  }
+  return healBillingDeferUntilMonth(db, {
+    monthId,
+    invoices: Array.from(byId.values()),
+    billingRun,
   });
 }
 
