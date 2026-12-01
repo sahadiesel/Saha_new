@@ -48,6 +48,9 @@ void main() {
     expect(canOpenJob(role: 'CUSTOMER', department: 'OFFICE', status: 'ACTIVE'), isFalse);
     expect(canOpenJob(role: 'WORKER', department: 'MECHANIC', status: 'ACTIVE'), isFalse);
     expect(canOpenJob(role: 'ADMIN', department: 'MANAGEMENT', status: 'SUSPENDED'), isFalse);
+    expect(canDeleteJobPhoto(role: 'ADMIN'), isTrue);
+    expect(canDeleteJobPhoto(role: 'MANAGER'), isFalse);
+    expect(canDeleteJobPhoto(role: 'OFFICER'), isFalse);
   });
 
   test('office detail can finish a repair and keeps the technician notebook', () {

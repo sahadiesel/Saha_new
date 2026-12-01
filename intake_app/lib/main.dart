@@ -24,7 +24,7 @@ class IntakeApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Sahadiesel MoBile App',
+      title: 'S Intake',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF0D9488)),
@@ -114,7 +114,7 @@ class _BlockedPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Sahadiesel MoBile App')),
+      appBar: AppBar(title: const Text('S Intake')),
       body: Padding(
         padding: const EdgeInsets.all(24),
         child: Column(
@@ -209,7 +209,7 @@ class _LoginPageState extends State<LoginPage> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
-                      'Sahadiesel MoBile App',
+                      'S Intake',
                       textAlign: TextAlign.center,
                       style: Theme.of(context).textTheme.headlineMedium?.copyWith(
                             color: const Color(0xFF0D9488),

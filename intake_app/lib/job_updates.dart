@@ -5,10 +5,12 @@ import 'package:firebase_storage/firebase_storage.dart';
 
 import 'data_location.dart';
 import 'job_record.dart';
+import 'photo_bytes.dart';
 import 'staff_session.dart';
 
 const maxActivityPhotos = 10;
 const maxActivityLogs = 50;
+const maxIntakePhotos = 4;
 
 enum IntakeAction { requestQuotation, informCustomer, approve, partsReady, skipParts, moreParts, finish }
 
@@ -157,18 +159,17 @@ Future<void> addProgressPhotos({
   if (images.isEmpty) throw StateError('กรุณาแนบรูปอย่างน้อย 1 รูป');
   if (note.isEmpty) throw StateError('กรุณาอธิบายว่ารูปนี้แสดงอะไร');
   if (images.length > maxActivityPhotos) throw StateError('แนบรูปได้สูงสุด $maxActivityPhotos รูปต่อครั้ง');
-  for (final bytes in images) {
-    if (bytes.length >= 5 * 1024 * 1024) throw StateError('รูปต้องเล็กกว่า 5 MB');
-  }
+  final stored = [for (final bytes in images) prepareStoredPhoto(bytes)];
   final db = appFirestore;
   final jobRef = db.collection('jobs').doc(job.id);
   final total = (await jobRef.collection('activities').count().get()).count ?? 0;
   if (total >= maxActivityLogs) throw StateError('รายการกิจกรรมเต็มแล้ว ไม่สามารถบันทึกเพิ่มได้');
 
   final urls = <String>[];
-  for (var index = 0; index < images.length; index++) {
+  for (var index = 0; index < stored.length; index++) {
+    final photo = stored[index];
     final ref = appStorage.ref('jobs/${job.id}/activity/${DateTime.now().millisecondsSinceEpoch}-$index.jpg');
-    await ref.putData(images[index], SettableMetadata(contentType: 'image/jpeg'));
+    await ref.putData(photo.bytes, SettableMetadata(contentType: photo.contentType));
     urls.add(await ref.getDownloadURL());
   }
   final batch = db.batch();
@@ -192,6 +193,79 @@ Future<void> addProgressPhotos({
     'photos': urls,
   });
   await batch.commit();
+}
+
+Future<void> addIntakePhotos({
+  required StaffSession staff,
+  required JobRecord job,
+  required List<Uint8List> images,
+}) async {
+  if (images.isEmpty) throw StateError('กรุณาเลือกรูปอย่างน้อย 1 รูป');
+  final room = maxIntakePhotos - job.photos.length;
+  if (room <= 0) throw StateError('อัปโหลดรูปภาพรวมกันได้ไม่เกิน $maxIntakePhotos รูป');
+  if (images.length > room) throw StateError('อัปโหลดรูปภาพรวมกันได้ไม่เกิน $maxIntakePhotos รูป');
+
+  final stored = [for (final bytes in images) prepareStoredPhoto(bytes)];
+  final urls = <String>[];
+  for (var index = 0; index < stored.length; index++) {
+    final photo = stored[index];
+    final ref = appStorage.ref('jobs/${job.id}/photos/${DateTime.now().millisecondsSinceEpoch}-$index.jpg');
+    await ref.putData(photo.bytes, SettableMetadata(contentType: photo.contentType));
+    urls.add(await ref.getDownloadURL());
+  }
+
+  final db = appFirestore;
+  final jobRef = db.collection('jobs').doc(job.id);
+  final batch = db.batch();
+  final patch = <String, Object?>{
+    'photos': FieldValue.arrayUnion(urls),
+    'lastActivityAt': FieldValue.serverTimestamp(),
+    'updatedAt': FieldValue.serverTimestamp(),
+  };
+  if (job.status == 'RECEIVED') {
+    patch['status'] = 'IN_PROGRESS';
+    if ((job.assigneeUid ?? '').isEmpty) {
+      patch['assigneeUid'] = staff.uid;
+      patch['assigneeName'] = staff.displayName;
+    }
+  }
+  batch.update(jobRef, patch);
+  batch.set(jobRef.collection('activities').doc(), {
+    'text': 'เพิ่มรูปประกอบงาน (ตอนรับงาน) ${urls.length} รูป',
+    'userName': staff.displayName,
+    'userId': staff.uid,
+    'createdAt': FieldValue.serverTimestamp(),
+    'photos': urls,
+  });
+  await batch.commit();
+}
+
+Future<void> deleteIntakePhoto({
+  required StaffSession staff,
+  required JobRecord job,
+  required String url,
+}) async {
+  if (staff.role != 'ADMIN') throw StateError('เฉพาะผู้ดูแลระบบลบรูปได้');
+  final db = appFirestore;
+  final jobRef = db.collection('jobs').doc(job.id);
+  final batch = db.batch();
+  batch.update(jobRef, {
+    'photos': FieldValue.arrayRemove([url]),
+    'lastActivityAt': FieldValue.serverTimestamp(),
+    'updatedAt': FieldValue.serverTimestamp(),
+  });
+  batch.set(jobRef.collection('activities').doc(), {
+    'text': 'ลบรูปภาพประกอบงานออก 1 รูป',
+    'userName': staff.displayName,
+    'userId': staff.uid,
+    'createdAt': FieldValue.serverTimestamp(),
+  });
+  await batch.commit();
+  final path = storageObjectPath(url) ?? storageObjectPath(storageFileUrl(url));
+  if (path == null) return;
+  try {
+    await appStorage.ref(path).delete();
+  } catch (_) {}
 }
 
 Future<void> sendCustomerChat(StaffSession staff, String jobId, String text) async {

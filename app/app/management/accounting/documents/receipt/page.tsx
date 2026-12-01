@@ -41,6 +41,7 @@ function ReceiptPageContent() {
                 <DocumentList
                     docType="RECEIPT"
                     baseContext="accounting"
+                    limit={25}
                 />
             </TabsContent>
             

@@ -42,6 +42,7 @@ import Image from "next/image";
 import type { Part, PartCategory, PartLocation, StockActivity } from "@/lib/types";
 import type { WithId } from "@/firebase";
 import { cn, sanitizeForFirestore } from "@/lib/utils";
+import { LIST_ROW_TWO_LINE_CLASS } from "@/lib/list-row-density";
 import { compressImageIfNeeded, imageUploadMetadata } from "@/lib/image-compress";
 
 const partSchema = z.object({
@@ -472,7 +473,7 @@ export default function PartsInventoryPage() {
           </div>
         </CardHeader>
         <CardContent>
-          <div className="border rounded-md overflow-x-auto">
+          <div className={cn("border rounded-md overflow-x-auto", LIST_ROW_TWO_LINE_CLASS)}>
             <Table className="table-fixed w-full min-w-[980px]">
               <colgroup>
                 <col className="w-20" />
@@ -497,7 +498,7 @@ export default function PartsInventoryPage() {
                 : filteredParts.length > 0 ? filteredParts.map(part => (
                     <TableRow key={part.id}>
                       <TableCell>
-                        <div className="relative w-12 h-12 rounded border bg-muted overflow-hidden">
+                        <div className="relative w-10 h-10 rounded border bg-muted overflow-hidden">
                           {part.imageUrl ? (
                             <>
                               <Image src={storageFileUrl(part.imageUrl)} alt={part.name} fill className="object-cover" />
@@ -509,11 +510,14 @@ export default function PartsInventoryPage() {
                               />
                             </>
                           ) : (
-                            <Box className="w-6 h-6 m-3 text-muted-foreground/30" />
+                            <Box className="w-5 h-5 m-2.5 text-muted-foreground/30" />
                           )}
                         </div>
                       </TableCell>
-                      <TableCell><p className="font-bold text-sm font-mono">{part.code}</p><p className="text-sm line-clamp-2">{part.name}</p></TableCell>
+                      <TableCell>
+                        <p className="font-bold text-sm font-mono leading-tight">{part.code}</p>
+                        <p className="text-xs text-muted-foreground leading-tight line-clamp-1 mt-0.5">{part.name}</p>
+                      </TableCell>
                       <TableCell className={`${equalColClass} text-center`}>
                         <Badge
                           variant="outline"
@@ -541,7 +545,7 @@ export default function PartsInventoryPage() {
                       </TableCell>
                       <TableCell className={`${equalColClass} text-center`}>
                         <DropdownMenu>
-                          <DropdownMenuTrigger asChild><Button variant="ghost" size="icon"><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger>
+                          <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="h-8 w-8"><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger>
                           <DropdownMenuContent align="end">
                             <DropdownMenuItem onClick={() => { setEditingPart(part); setIsDialogOpen(true); }}><Eye className="mr-2 h-4 w-4" /> ดู/แก้ไข</DropdownMenuItem>
                             {profile?.role === 'ADMIN' && (<><DropdownMenuSeparator /><DropdownMenuItem onClick={() => setPartToDelete(part)} className="text-destructive"><Trash2 className="mr-2 h-4 w-4" /> ลบ</DropdownMenuItem></>)}

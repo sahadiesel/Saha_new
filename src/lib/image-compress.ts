@@ -59,10 +59,17 @@ function canvasToJpegBlob(canvas: HTMLCanvasElement, quality: number): Promise<B
  * รูปที่เล็กกว่า 500KB อยู่แล้วจะถูกเก็บตามไฟล์เดิม
  * รูปที่ใหญ่กว่าจะถูกย่อความละเอียดและคุณภาพจนไฟล์ JPEG ไม่เกิน 500KB
  */
+function lockedUnder500KB(file: File): File {
+  if (file.size > FILE_SIZE_THRESHOLD_500KB) {
+    throw new Error("ไม่สามารถบีบอัดรูปให้ไม่เกิน 500KB ได้");
+  }
+  return file;
+}
+
 export async function compressImageIfNeeded(file: File): Promise<File> {
   const maxBytes = FILE_SIZE_THRESHOLD_500KB;
   if (file.size <= maxBytes && file.type.startsWith("image/")) {
-    return file;
+    return lockedUnder500KB(file);
   }
 
   const image = await loadDrawable(file);
@@ -90,10 +97,10 @@ export async function compressImageIfNeeded(file: File): Promise<File> {
       const blob = await canvasToJpegBlob(canvas, quality);
       if (blob.size <= maxBytes) {
         const base = file.name.replace(/\.[^.]+$/, "") || "photo";
-        return new File([blob], `${base}.jpg`, {
+        return lockedUnder500KB(new File([blob], `${base}.jpg`, {
           type: "image/jpeg",
           lastModified: Date.now(),
-        });
+        }));
       }
 
       if (quality > 0.45) quality = Math.round((quality - 0.08) * 100) / 100;

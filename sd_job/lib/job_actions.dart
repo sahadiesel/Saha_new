@@ -5,6 +5,7 @@ import 'package:firebase_storage/firebase_storage.dart';
 
 import 'data_location.dart';
 import 'job.dart';
+import 'photo_bytes.dart';
 import 'staff.dart';
 
 const maxActivityPhotos = 10;
@@ -94,11 +95,7 @@ Future<void> addProgressPhotos({
   if (images.length > maxActivityPhotos) {
     throw StateError('แนบรูปได้สูงสุด $maxActivityPhotos รูปต่อครั้ง');
   }
-  for (final bytes in images) {
-    if (bytes.length >= 5 * 1024 * 1024) {
-      throw StateError('รูปต้องเล็กกว่า 5 MB');
-    }
-  }
+  final stored = [for (final bytes in images) prepareStoredPhoto(bytes)];
 
   final db = appFirestore;
   final jobRef = db.collection('jobs').doc(job.id);
@@ -109,9 +106,10 @@ Future<void> addProgressPhotos({
 
   final urls = <String>[];
   final storage = appStorage;
-  for (var index = 0; index < images.length; index++) {
+  for (var index = 0; index < stored.length; index++) {
+    final photo = stored[index];
     final ref = storage.ref('jobs/${job.id}/activity/${DateTime.now().millisecondsSinceEpoch}-$index.jpg');
-    await ref.putData(images[index], SettableMetadata(contentType: 'image/jpeg'));
+    await ref.putData(photo.bytes, SettableMetadata(contentType: photo.contentType));
     urls.add(await ref.getDownloadURL());
   }
 

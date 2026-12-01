@@ -18,6 +18,8 @@ import type { Part } from "@/lib/types";
 import type { WithId } from "@/firebase";
 import Image from "next/image";
 import { storageFileUrl } from "@/firebase/location";
+import { cn } from "@/lib/utils";
+import { LIST_ROW_TWO_LINE_CLASS } from "@/lib/list-row-density";
 
 export default function LowStockPartsPage() {
   const { db } = useFirebase();
@@ -100,7 +102,7 @@ export default function LowStockPartsPage() {
           </div>
         </CardHeader>
         <CardContent>
-          <div className="border rounded-md overflow-x-auto">
+          <div className={cn("border rounded-md overflow-x-auto", LIST_ROW_TWO_LINE_CLASS)}>
             <Table>
               <TableHeader className="bg-muted/50">
                 <TableRow>
@@ -128,8 +130,8 @@ export default function LowStockPartsPage() {
                         </div>
                       </TableCell>
                       <TableCell>
-                        <p className="font-bold text-sm font-mono text-primary uppercase">{part.code}</p>
-                        <p className="text-xs">{part.name}</p>
+                        <p className="font-bold text-sm font-mono text-primary uppercase leading-tight">{part.code}</p>
+                        <p className="text-xs leading-tight mt-0.5 line-clamp-1">{part.name}</p>
                       </TableCell>
                       <TableCell className="text-right">
                         <Badge variant="destructive" className="font-bold font-mono">

@@ -15,6 +15,8 @@ class JobPhoto extends StatelessWidget {
     this.topRight,
     this.topLeftColor,
     this.topRightColor,
+    this.fit = BoxFit.cover,
+    this.onTap,
   });
 
   final String? url;
@@ -24,6 +26,8 @@ class JobPhoto extends StatelessWidget {
   final String? topRight;
   final Color? topLeftColor;
   final Color? topRightColor;
+  final BoxFit fit;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -31,10 +35,14 @@ class JobPhoto extends StatelessWidget {
         ? const JobPhotoFallback()
         : Image.network(
             storageFileUrl(url!),
-            fit: BoxFit.cover,
-            errorBuilder: (context, error, stackTrace) => const JobPhotoFallback(),
+            fit: fit,
+            errorBuilder: (context, error, stackTrace) => Image.network(
+              url!,
+              fit: fit,
+              errorBuilder: (context, error, stackTrace) => const JobPhotoFallback(),
+            ),
           );
-    return SizedBox(
+    final framed = SizedBox(
       width: width,
       height: height,
       child: Stack(
@@ -48,5 +56,7 @@ class JobPhoto extends StatelessWidget {
         ],
       ),
     );
+    if (onTap == null || url == null || url!.isEmpty) return framed;
+    return GestureDetector(behavior: HitTestBehavior.opaque, onTap: onTap, child: framed);
   }
 }

@@ -136,20 +136,7 @@ class JobDetailPage extends StatelessWidget {
                 _ChatSection(jobId: jobId, staff: staff, sourceCollection: _collection, readOnly: _readOnly),
               ],
               const SizedBox(height: 12),
-              _Section(
-                title: 'รูปประกอบ (ตอนรับงาน)',
-                child: job.photos.isEmpty
-                    ? const Text('ยังไม่มีรูปตอนรับงาน')
-                    : SizedBox(
-                        height: 120,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: job.photos.length,
-                          separatorBuilder: (context, index) => const SizedBox(width: 8),
-                          itemBuilder: (context, index) => _zoomable(context, job.photos[index]),
-                        ),
-                      ),
-              ),
+              _IntakePhotosSection(job: job, staff: staff, readOnly: _readOnly),
               if (!_readOnly) ...[
               const SizedBox(height: 12),
               _Section(
@@ -198,18 +185,6 @@ class JobDetailPage extends StatelessWidget {
           ),
         );
       },
-    );
-  }
-
-  Widget _zoomable(BuildContext context, String url) {
-    return GestureDetector(
-      onTap: () {
-        showDialog<void>(
-          context: context,
-          builder: (context) => Dialog(child: InteractiveViewer(child: StoragePhoto(url: url, fit: BoxFit.contain))),
-        );
-      },
-      child: ClipRRect(borderRadius: BorderRadius.circular(8), child: StoragePhoto(url: url, width: 120, height: 120)),
     );
   }
 
@@ -516,7 +491,12 @@ class _ActivityTile extends StatelessWidget {
                 separatorBuilder: (context, index) => const SizedBox(width: 6),
                 itemBuilder: (context, index) => ClipRRect(
                   borderRadius: BorderRadius.circular(6),
-                  child: StoragePhoto(url: photos[index], width: 72, height: 72),
+                  child: StoragePhoto(
+                    url: photos[index],
+                    width: 72,
+                    height: 72,
+                    onTap: () => openJobPhoto(context, photos[index]),
+                  ),
                 ),
               ),
             ),
@@ -635,6 +615,195 @@ class _ProgressPhotoPageState extends State<_ProgressPhotoPage> {
       ),
     );
   }
+}
+
+class _IntakePhotosSection extends StatefulWidget {
+  const _IntakePhotosSection({required this.job, required this.staff, required this.readOnly});
+
+  final JobRecord job;
+  final StaffSession staff;
+  final bool readOnly;
+
+  @override
+  State<_IntakePhotosSection> createState() => _IntakePhotosSectionState();
+}
+
+class _IntakePhotosSectionState extends State<_IntakePhotosSection> {
+  final _picker = ImagePicker();
+  bool _busy = false;
+
+  bool get _canDelete => !widget.readOnly && canDeleteJobPhoto(role: widget.staff.role);
+
+  Future<void> _add() async {
+    final room = maxIntakePhotos - widget.job.photos.length;
+    if (room <= 0 || _busy) return;
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('ถ่ายรูปจากกล้อง'),
+              onTap: () => Navigator.pop(context, ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('เลือกจากอัลบั้ม'),
+              onTap: () => Navigator.pop(context, ImageSource.gallery),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source == null || !mounted) return;
+    try {
+      final files = <XFile>[];
+      if (source == ImageSource.camera) {
+        final file = await _picker.pickImage(source: source, maxWidth: 1920, imageQuality: 80);
+        if (file != null) files.add(file);
+      } else {
+        files.addAll(await _picker.pickMultiImage(maxWidth: 1920, imageQuality: 80, limit: room));
+      }
+      if (!mounted || files.isEmpty) return;
+      final selected = files.take(room).toList();
+      if (files.length > room) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('อัปโหลดรูปภาพรวมกันได้ไม่เกิน 4 รูป')));
+      }
+      setState(() => _busy = true);
+      final images = <Uint8List>[for (final file in selected) await file.readAsBytes()];
+      await addIntakePhotos(staff: widget.staff, job: widget.job, images: images);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('เพิ่มรูปประกอบงานแล้ว')));
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('เพิ่มรูปไม่สำเร็จ: ${'$error'.replaceFirst('Bad state: ', '')}')));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _delete(String url) async {
+    final agreed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('ลบรูป'),
+        content: const Text('คุณต้องการลบรูปภาพนี้ออกจากระบบถาวรใช่หรือไม่?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('ยกเลิก')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('ลบ')),
+        ],
+      ),
+    );
+    if (agreed != true || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      await deleteIntakePhoto(staff: widget.staff, job: widget.job, url: url);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('ลบรูปภาพสำเร็จแล้ว')));
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('ลบไม่สำเร็จ: ${'$error'.replaceFirst('Bad state: ', '')}')));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _zoom(String url) => openJobPhoto(context, url);
+
+  @override
+  Widget build(BuildContext context) {
+    final photos = widget.job.photos;
+    final full = photos.length >= maxIntakePhotos;
+    return _Section(
+      title: 'รูปประกอบ (ตอนรับงาน)',
+      trailing: widget.readOnly
+          ? null
+          : OutlinedButton.icon(
+              onPressed: _busy || full ? null : _add,
+              icon: _busy
+                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.add_a_photo_outlined, size: 18),
+              label: Text(_busy ? 'กำลังบันทึก' : 'เพิ่มรูป'),
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              ),
+            ),
+      child: photos.isEmpty
+          ? const Text('ยังไม่มีรูปตอนรับงาน')
+          : SizedBox(
+              height: _canDelete ? 160 : 120,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: photos.length,
+                separatorBuilder: (context, index) => const SizedBox(width: 8),
+                itemBuilder: (context, index) {
+                  final url = photos[index];
+                  return SizedBox(
+                    width: 120,
+                    child: Column(
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: StoragePhoto(
+                            key: ValueKey(url),
+                            url: url,
+                            width: 120,
+                            height: 120,
+                            onTap: () => _zoom(url),
+                          ),
+                        ),
+                        if (_canDelete)
+                          TextButton(
+                            onPressed: _busy ? null : () => _delete(url),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              foregroundColor: Colors.red,
+                              padding: EdgeInsets.zero,
+                              minimumSize: const Size(48, 32),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: const Text('ลบ'),
+                          ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+    );
+  }
+}
+
+void openJobPhoto(BuildContext context, String url) {
+  Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (context) => Scaffold(
+        backgroundColor: Colors.black,
+        appBar: AppBar(
+          backgroundColor: Colors.black,
+          foregroundColor: Colors.white,
+          title: const Text('รูปภาพ'),
+        ),
+        body: LayoutBuilder(
+          builder: (context, constraints) {
+            return InteractiveViewer(
+              minScale: 1,
+              maxScale: 5,
+              child: SizedBox(
+                width: constraints.maxWidth,
+                height: constraints.maxHeight,
+                child: StoragePhoto(key: ValueKey('view-$url'), url: url, fit: BoxFit.contain),
+              ),
+            );
+          },
+        ),
+      ),
+    ),
+  );
 }
 
 class _Section extends StatelessWidget {

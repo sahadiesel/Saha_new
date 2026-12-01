@@ -234,10 +234,18 @@ export function QuotationForm({ jobId, editDocId }: { jobId: string | null, edit
           }))
         : [{ description: (dataToLoad as any).description || (dataToLoad as any).technicalReport || '', quantity: 1, unitPrice: 0, total: 0 }];
 
+    const today = format(new Date(), "yyyy-MM-dd");
+    const editingIssuedQuotation =
+      !!docToEdit && String(docToEdit.status || "").toUpperCase() !== "DRAFT";
+
     form.reset({
         jobId: 'jobId' in dataToLoad ? dataToLoad.jobId || undefined : jobId || undefined,
         customerId: customerId,
-        issueDate: 'docDate' in dataToLoad ? dataToLoad.docDate : format(new Date(), 'yyyy-MM-dd'),
+        issueDate: editingIssuedQuotation
+          ? today
+          : "docDate" in dataToLoad && dataToLoad.docDate
+            ? dataToLoad.docDate
+            : today,
         expiryDate: 'expiryDate' in dataToLoad && (dataToLoad as any).expiryDate ? (dataToLoad as any).expiryDate : format(new Date(new Date().setDate(new Date().getDate() + 30)), 'yyyy-MM-dd'),
         items: items,
         notes: 'notes' in dataToLoad ? dataToLoad.notes : '',
@@ -446,11 +454,12 @@ export function QuotationForm({ jobId, editDocId }: { jobId: string | null, edit
               toast({ title: "บันทึกราคาฉบับจริงแล้ว", description: "งานเข้าขั้นรอแจ้งลูกค้า — พร้อมดำเนินการตามระบบเดิม" });
             } else if (mode === "final" && !wasDraft) {
               if (!docToEdit) throw new Error("ไม่พบเอกสารที่แก้ไข");
+              const revisionIssueDate = format(new Date(), "yyyy-MM-dd");
               const { docId, docNo, revisionNo } = await createQuotationRevision(
                 db,
                 editDocId,
                 docToEdit,
-                documentData,
+                { ...documentData, docDate: revisionIssueDate },
                 profile
               );
               redirectDocId = docId;

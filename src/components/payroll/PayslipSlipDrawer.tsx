@@ -49,7 +49,10 @@ export function PayslipSlipDrawer({
 
   const DrawerFooter = () => (
     footerActions ? (
-      <div className="border-t bg-background p-4 flex justify-end gap-2 shrink-0">
+      <div
+        data-vaul-no-drag
+        className="relative z-20 border-t bg-background p-4 pb-[max(1rem,env(safe-area-inset-bottom))] flex justify-end gap-2 shrink-0"
+      >
         {footerActions}
       </div>
     ) : null
@@ -58,13 +61,13 @@ export function PayslipSlipDrawer({
   if (isDesktop) {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="max-w-2xl p-0 flex flex-col h-[90dvh]">
+        <DialogContent className="max-w-2xl gap-0 overflow-hidden p-0 flex flex-col h-[min(90dvh,100dvh)] max-h-[100dvh]">
           <DialogTitle className="sr-only">{title}</DialogTitle>
           {description ? (
             <DialogDescription className="sr-only">{description}</DialogDescription>
           ) : null}
           <DrawerHeader />
-          <ScrollArea className="flex-1 overflow-y-auto">
+          <ScrollArea className="min-h-0 flex-1">
             <div className="p-6">
               {children}
             </div>
@@ -77,10 +80,11 @@ export function PayslipSlipDrawer({
 
   return (
     <Drawer open={open} onOpenChange={onOpenChange}>
-      <DrawerContent className="h-[100dvh] flex flex-col">
+      {/* mt-0 ยกเลิก mt-24 ของ Drawer — ถ้าเหลือไว้ กล่องสูง 100dvh จะดันปุ่มล่างหลุดจอ */}
+      <DrawerContent className="mt-0 h-[100dvh] max-h-[100dvh] rounded-none flex flex-col overflow-hidden">
         <DrawerHeader />
-        <ScrollArea className="flex-1 overflow-y-auto">
-          <div className="p-4">
+        <ScrollArea className="min-h-0 flex-1">
+          <div className="p-4 pb-6">
             {children}
           </div>
         </ScrollArea>

@@ -17,7 +17,7 @@ class HomePage extends StatelessWidget {
       length: 3,
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('Sahadiesel MoBile App'),
+          title: const Text('S Intake'),
           actions: [
             IconButton(
               tooltip: 'ออกจากระบบ',

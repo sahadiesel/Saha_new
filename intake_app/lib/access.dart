@@ -13,6 +13,8 @@ bool canOpenJob({
   return role == 'ADMIN' || role == 'MANAGER' || department == 'OFFICE';
 }
 
+bool canDeleteJobPhoto({required String role}) => role == 'ADMIN';
+
 const jobDepartments = <(String, String)>[
   ('OFFICE', 'แผนกออฟฟิศ'),
   ('CAR_SERVICE', 'งานซ่อมหน้าร้าน'),

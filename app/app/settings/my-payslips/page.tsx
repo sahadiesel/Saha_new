@@ -342,8 +342,9 @@ export default function MyPayslipsPage() {
           description={`${t("งวด")}: ${viewPayslip.batchId}`}
           onPrint={handlePrintInDrawer}
           footerActions={
-            <div className="flex gap-2 justify-end w-full">
+            <div className="flex w-full flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               <Button
+                className="w-full sm:w-auto"
                 onClick={() => handleAccept(viewPayslip)}
                 disabled={actioningId !== null || viewPayslip.status !== 'SENT_TO_EMPLOYEE'}
               >
@@ -352,6 +353,7 @@ export default function MyPayslipsPage() {
               </Button>
 
               <Button
+                className="w-full sm:w-auto"
                 variant="destructive"
                 onClick={() => {
                     setViewPayslip(null);

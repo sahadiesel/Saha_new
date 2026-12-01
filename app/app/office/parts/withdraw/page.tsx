@@ -10,6 +10,7 @@ import {
   limit,
   orderBy,
   doc,
+  getDoc,
   runTransaction,
   serverTimestamp,
 } from "firebase/firestore";
@@ -63,11 +64,14 @@ import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import { useRouter } from "next/navigation";
-import { safeFormat, APP_DATE_FORMAT } from "@/lib/date-utils";
+import { safeFormat, APP_DATE_FORMAT, normalizeGregorianDateOnlyString } from "@/lib/date-utils";
 import { cn, sanitizeForFirestore } from "@/lib/utils";
-import type { Document, DocumentItem } from "@/lib/types";
+import { LIST_ROW_STANDARD_CLASS } from "@/lib/list-row-density";
+import type { Document, DocumentItem, Job } from "@/lib/types";
+import { archiveCollectionNameByYear } from "@/lib/archive-utils";
 import { withdrawalListStatusLabel } from "@/lib/ui-labels";
 import { recalcWithdrawalLineTotals, sumWithdrawalGrand } from "@/lib/part-withdrawal-totals";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -78,6 +82,26 @@ function remainingWithdrawQty(item: DocumentItem): number {
 
 type PartialLineState = { selected: boolean; qty: number };
 
+const THAI_MONTH_OPTIONS = [
+  ["01", "มกราคม"],
+  ["02", "กุมภาพันธ์"],
+  ["03", "มีนาคม"],
+  ["04", "เมษายน"],
+  ["05", "พฤษภาคม"],
+  ["06", "มิถุนายน"],
+  ["07", "กรกฎาคม"],
+  ["08", "สิงหาคม"],
+  ["09", "กันยายน"],
+  ["10", "ตุลาคม"],
+  ["11", "พฤศจิกายน"],
+  ["12", "ธันวาคม"],
+] as const;
+
+function withdrawalYearChoices(count = 8): string[] {
+  const year = new Date().getFullYear();
+  return Array.from({ length: count }, (_, i) => String(year - i));
+}
+
 export default function OfficePartsWithdrawPage() {
   const { db } = useFirebase();
   const { profile } = useAuth();
@@ -87,6 +111,9 @@ export default function OfficePartsWithdrawPage() {
   const [withdrawals, setWithdrawals] = useState<Document[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
+  const [yearFilter, setYearFilter] = useState(() => String(new Date().getFullYear()));
+  const [monthFilter, setMonthFilter] = useState("ALL");
+  const [jobNoById, setJobNoById] = useState<Record<string, string>>({});
 
   const [isActionLoading, setIsActionLoading] = useState(false);
   const [docToDelete, setDocToDelete] = useState<Document | null>(null);
@@ -117,6 +144,47 @@ export default function OfficePartsWithdrawPage() {
     );
     return () => unsubscribe();
   }, [db]);
+
+  const jobIdsKey = useMemo(
+    () =>
+      Array.from(new Set(withdrawals.map((w) => String(w.jobId || "").trim()).filter(Boolean))).sort().join("|"),
+    [withdrawals]
+  );
+
+  useEffect(() => {
+    if (!db || !jobIdsKey) {
+      setJobNoById({});
+      return;
+    }
+    const ids = jobIdsKey.split("|");
+    let cancelled = false;
+    void (async () => {
+      const entries: Record<string, string> = {};
+      await Promise.all(
+        ids.map(async (id) => {
+          let snap = await getDoc(doc(db, "jobs", id));
+          if (!snap.exists()) {
+            const y0 = new Date().getFullYear();
+            for (let i = 0; i < 4; i++) {
+              const ar = await getDoc(doc(db, archiveCollectionNameByYear(y0 - i), id));
+              if (ar.exists()) {
+                snap = ar;
+                break;
+              }
+            }
+          }
+          if (!snap.exists()) return;
+          const job = { id: snap.id, ...snap.data() } as Job;
+          const no = job.jobNo?.trim();
+          if (no) entries[id] = no;
+        })
+      );
+      if (!cancelled) setJobNoById(entries);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [db, jobIdsKey]);
 
   useEffect(() => {
     if (!docToCancel) {
@@ -393,16 +461,22 @@ export default function OfficePartsWithdrawPage() {
   };
 
   const filtered = useMemo(() => {
-    if (!searchTerm) return withdrawals;
-    const q = searchTerm.toLowerCase();
-    return withdrawals.filter(
-      (w) =>
+    const q = searchTerm.toLowerCase().trim();
+    return withdrawals.filter((w) => {
+      const dateKey = normalizeGregorianDateOnlyString(w.docDate || "");
+      if (yearFilter !== "ALL" && !dateKey.startsWith(yearFilter)) return false;
+      if (monthFilter !== "ALL" && dateKey.slice(5, 7) !== monthFilter) return false;
+      if (!q) return true;
+      const jobLabel = (w.jobId && jobNoById[w.jobId]) || "";
+      return (
         w.docNo.toLowerCase().includes(q) ||
         w.customerSnapshot?.name?.toLowerCase().includes(q) ||
         w.jobId?.toLowerCase().includes(q) ||
+        jobLabel.toLowerCase().includes(q) ||
         w.quotationDocNo?.toLowerCase().includes(q)
-    );
-  }, [withdrawals, searchTerm]);
+      );
+    });
+  }, [withdrawals, searchTerm, jobNoById, yearFilter, monthFilter]);
 
   const issuableLinesCount = docToCancel
     ? docToCancel.items.filter((it) => remainingWithdrawQty(it) > 0 && it.partId).length
@@ -410,51 +484,85 @@ export default function OfficePartsWithdrawPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="รายการเบิกสินค้า" description="ตรวจสอบและจัดการเอกสารใบเบิกอะไหล่เพื่อใช้ในการซ่อม">
-        <Button asChild className="shadow-md">
-          <Link href="/app/office/parts/withdraw/new">
-            <PlusCircle className="mr-2 h-4 w-4" /> สร้างรายการเบิกใหม่
-          </Link>
-        </Button>
-      </PageHeader>
+      <PageHeader title="รายการเบิกสินค้า" description="ตรวจสอบและจัดการเอกสารใบเบิกอะไหล่เพื่อใช้ในการซ่อม" />
 
       <Card>
         <CardHeader>
-          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-            <CardTitle className="text-lg flex items-center gap-2">
+          <div className="flex flex-col lg:flex-row lg:items-center gap-3">
+            <CardTitle className="text-lg flex items-center gap-2 shrink-0">
               <ClipboardList className="h-5 w-5 text-primary" />
               รายการเบิกทั้งหมด
             </CardTitle>
-            <div className="relative w-full sm:w-80">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-              <Input
-                placeholder="ค้นหาเลขที่ใบเบิก, ใบเสนอราคา, ชื่อลูกค้า, เลขงาน..."
-                className="pl-10 h-10"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-              />
+            <div className="flex flex-1 flex-col sm:flex-row sm:items-center gap-2 min-w-0">
+              <Select value={yearFilter} onValueChange={setYearFilter}>
+                <SelectTrigger className="h-10 w-full sm:w-[120px] bg-background">
+                  <SelectValue placeholder="ปี" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">ทุกปี</SelectItem>
+                  {withdrawalYearChoices().map((year) => (
+                    <SelectItem key={year} value={year}>{year}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Select value={monthFilter} onValueChange={setMonthFilter}>
+                <SelectTrigger className="h-10 w-full sm:w-[150px] bg-background">
+                  <SelectValue placeholder="เดือน" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">ทุกเดือน</SelectItem>
+                  {THAI_MONTH_OPTIONS.map(([value, label]) => (
+                    <SelectItem key={value} value={value}>{label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <div className="relative flex-1 min-w-[180px] sm:max-w-sm">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                <Input
+                  placeholder="ค้นหาเลขที่ใบเบิก, ใบเสนอราคา, ชื่อลูกค้า, เลขงาน..."
+                  className="pl-10 h-10"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                />
+              </div>
             </div>
+            <Button asChild className="shadow-md shrink-0 lg:ml-auto">
+              <Link href="/app/office/parts/withdraw/new">
+                <PlusCircle className="mr-2 h-4 w-4" /> สร้างรายการเบิกใหม่
+              </Link>
+            </Button>
           </div>
         </CardHeader>
         <CardContent>
-          <div className="border rounded-xl overflow-hidden shadow-sm">
+          <div className={cn("border rounded-xl overflow-hidden shadow-sm", LIST_ROW_STANDARD_CLASS, "[&_td]:whitespace-nowrap")}>
             <div className="overflow-x-auto">
-              <Table>
+              <Table className="table-fixed w-full min-w-[860px]">
+                <colgroup>
+                  <col className="w-[12%]" />
+                  <col className="w-[9%]" />
+                  <col className="w-[16%]" />
+                  <col className="w-[11%]" />
+                  <col className="w-[26%]" />
+                  <col className="w-[11%]" />
+                  <col className="w-[10%]" />
+                  <col className="w-[5%]" />
+                </colgroup>
                 <TableHeader className="bg-muted/50">
                   <TableRow>
-                    <TableHead className="w-[110px]">เลขที่ใบเบิก</TableHead>
-                    <TableHead className="w-[100px]">วันที่</TableHead>
-                    <TableHead className="min-w-[120px]">อ้างอิง</TableHead>
-                    <TableHead className="max-w-[180px]">ผู้รับ/ลูกค้า</TableHead>
-                    <TableHead className="text-center w-[120px]">สถานะ</TableHead>
-                    <TableHead className="text-right w-[120px]">มูลค่ารวม</TableHead>
-                    <TableHead className="text-right w-[60px]">จัดการ</TableHead>
+                    <TableHead>เลขที่ใบเบิก</TableHead>
+                    <TableHead>วันที่</TableHead>
+                    <TableHead>อ้างอิง</TableHead>
+                    <TableHead>งาน</TableHead>
+                    <TableHead>ผู้รับ/ลูกค้า</TableHead>
+                    <TableHead className="text-center">สถานะ</TableHead>
+                    <TableHead className="text-right">มูลค่ารวม</TableHead>
+                    <TableHead className="text-right">จัดการ</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {loading ? (
                     <TableRow>
-                      <TableCell colSpan={7} className="h-24 text-center">
+                      <TableCell colSpan={8} className="h-24 text-center">
                         <Loader2 className="animate-spin mx-auto text-primary" />
                       </TableCell>
                     </TableRow>
@@ -471,37 +579,39 @@ export default function OfficePartsWithdrawPage() {
                             s === "CANCELLED" && "opacity-50 grayscale"
                           )}
                         >
-                          <TableCell className="font-bold font-mono text-primary text-xs whitespace-nowrap">
+                          <TableCell className="font-bold font-mono text-primary text-xs truncate" title={w.docNo}>
                             {w.docNo}
                           </TableCell>
-                          <TableCell className="text-[11px] text-muted-foreground whitespace-nowrap">
+                          <TableCell className="text-[11px] text-muted-foreground">
                             {safeFormat(new Date(w.docDate), APP_DATE_FORMAT)}
                           </TableCell>
-                          <TableCell>
-                            <div className="flex flex-col gap-1 min-w-0">
-                              {w.quotationDocNo ? (
-                                <Badge
-                                  variant="secondary"
-                                  className="font-mono text-[10px] w-fit max-w-full truncate"
-                                  title={w.quotationDocNo}
-                                >
-                                  QT {w.quotationDocNo}
-                                </Badge>
-                              ) : null}
-                              {w.jobId ? (
-                                <Button variant="link" className="h-auto p-0 text-[10px] font-mono justify-start" asChild>
-                                  <Link href={`/app/jobs/${w.jobId}`} title={w.jobId}>
-                                    งาน: {w.jobId.slice(0, 8)}…
-                                  </Link>
-                                </Button>
-                              ) : !w.quotationDocNo ? (
-                                <span className="text-muted-foreground text-xs">-</span>
-                              ) : null}
-                            </div>
+                          <TableCell className="overflow-hidden">
+                            {w.quotationDocNo ? (
+                              <Badge
+                                variant="secondary"
+                                className="font-mono text-[10px] h-4 px-1.5 leading-none max-w-full truncate"
+                                title={w.quotationDocNo}
+                              >
+                                QT {w.quotationDocNo}
+                              </Badge>
+                            ) : (
+                              <span className="text-muted-foreground text-xs">-</span>
+                            )}
                           </TableCell>
-                          <TableCell>
+                          <TableCell className="overflow-hidden">
+                            {w.jobId && jobNoById[w.jobId] ? (
+                              <Button variant="link" className="h-auto p-0 text-xs font-mono leading-none max-w-full truncate" asChild>
+                                <Link href={`/app/jobs/${w.jobId}`} title={jobNoById[w.jobId]} className="truncate">
+                                  {jobNoById[w.jobId]}
+                                </Link>
+                              </Button>
+                            ) : (
+                              <span className="text-muted-foreground text-xs">-</span>
+                            )}
+                          </TableCell>
+                          <TableCell className="overflow-hidden">
                             <div
-                              className="text-sm font-semibold max-w-[180px] truncate"
+                              className="text-sm font-semibold truncate"
                               title={w.customerSnapshot?.name}
                             >
                               {w.customerSnapshot?.name}
@@ -513,7 +623,7 @@ export default function OfficePartsWithdrawPage() {
                                 s === "DRAFT" ? "secondary" : s === "CANCELLED" ? "destructive" : "default"
                               }
                               className={cn(
-                                "text-[9px] min-w-[72px] justify-center h-auto py-1 px-1.5 whitespace-normal text-center leading-tight",
+                                "text-[9px] justify-center h-4 px-1.5 leading-none whitespace-nowrap",
                                 s === "ISSUED" &&
                                   !partialStock &&
                                   "bg-green-600",
@@ -523,7 +633,7 @@ export default function OfficePartsWithdrawPage() {
                               {statusLabel}
                             </Badge>
                           </TableCell>
-                          <TableCell className="text-right font-black text-sm">
+                          <TableCell className="text-right font-black text-sm tabular-nums">
                             ฿{sumWithdrawalGrand(w.items || []).toLocaleString("th-TH", {
                               minimumFractionDigits: 0,
                               maximumFractionDigits: 2,
@@ -532,7 +642,7 @@ export default function OfficePartsWithdrawPage() {
                           <TableCell className="text-right">
                             <DropdownMenu>
                               <DropdownMenuTrigger asChild>
-                                <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full">
+                                <Button variant="ghost" size="icon" className="h-6 w-6 rounded-full">
                                   <MoreHorizontal className="h-4 w-4" />
                                 </Button>
                               </DropdownMenuTrigger>
@@ -576,7 +686,7 @@ export default function OfficePartsWithdrawPage() {
                     })
                   ) : (
                     <TableRow>
-                      <TableCell colSpan={7} className="h-32 text-center text-muted-foreground italic">
+                      <TableCell colSpan={8} className="h-32 text-center text-muted-foreground italic">
                         ไม่พบรายการเบิกอะไหล่
                       </TableCell>
                     </TableRow>

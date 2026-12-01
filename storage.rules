@@ -13,25 +13,29 @@ service firebase.storage {
     // มาตรฐานใหม่: JobPhoto/{jobId}/...
     match /JobPhoto/{jobId}/{fileName} {
       allow read: if signedIn();
-      allow write: if signedIn() && isImageUnder5MB();
+      allow create, update: if signedIn() && isImageUnder5MB();
+      allow delete: if signedIn();
     }
 
-    // รูป cover/รูปงาน: jobs/{jobId}/{fileName}
+    // รูปตอนรับงาน รวม jobs/temp: jobs/{jobId}/{fileName}
     match /jobs/{jobId}/{fileName} {
       allow read: if signedIn();
-      allow write: if signedIn() && isImageUnder5MB();
+      allow create, update: if signedIn() && isImageUnder5MB();
+      allow delete: if signedIn();
     }
 
-    // รูป activity: jobs/{jobId}/activity/{fileName}
+    // รูประหว่างทำงาน: jobs/{jobId}/activity/{fileName}
     match /jobs/{jobId}/activity/{fileName} {
       allow read: if signedIn();
-      allow write: if signedIn() && isImageUnder5MB();
+      allow create, update: if signedIn() && isImageUnder5MB();
+      allow delete: if signedIn();
     }
     
-    // รูปเพิ่มเติมในงาน: jobs/{jobId}/photos/{fileName}
+    // รูปเพิ่มในงาน: jobs/{jobId}/photos/{fileName}
     match /jobs/{jobId}/photos/{fileName} {
       allow read: if signedIn();
-      allow write: if signedIn() && isImageUnder5MB();
+      allow create, update: if signedIn() && isImageUnder5MB();
+      allow delete: if signedIn();
     }
 
     // อะไหล่: parts/...

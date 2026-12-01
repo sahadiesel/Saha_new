@@ -23,6 +23,8 @@ import { isPurchaseDocServiceLike } from "@/firebase/purchases";
 import { WithId } from "@/firebase/firestore/use-collection";
 import { safeFormat, APP_DATE_FORMAT, normalizeGregorianDateOnlyString } from "@/lib/date-utils";
 import { useRouter } from "next/navigation";
+import { cn } from "@/lib/utils";
+import { LIST_ROW_STANDARD_CLASS } from "@/lib/list-row-density";
 
 // Status Badge & Tooltip Helper (Thai Labels)
 const getStatusDisplay = (status?: PurchaseDoc['status']) => {
@@ -411,7 +413,7 @@ export default function PurchaseDocsListPage() {
                   ฉบับร่าง ตีกลับ และรอตรวจสอบ ที่วันที่ในบิลไม่ได้อยู่ในเดือนที่เลือก จึงไม่แสดงในตารางด้านล่าง
                 </p>
               </div>
-              <div className="border-t border-amber-200 max-h-80 overflow-auto">
+              <div className={cn("border-t border-amber-200 max-h-80 overflow-auto", LIST_ROW_STANDARD_CLASS, "[&_td]:whitespace-nowrap")}>
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -435,13 +437,13 @@ export default function PurchaseDocsListPage() {
                           <TableCell>{purchaseDoc.vendorSnapshot?.shortName || purchaseDoc.vendorSnapshot?.companyName || "-"}</TableCell>
                           <TableCell>{purchaseDoc.invoiceNo}</TableCell>
                           <TableCell>
-                            <Badge variant={statusInfo.variant}>{statusInfo.label}</Badge>
+                            <Badge variant={statusInfo.variant} className="h-4 px-1.5 text-[10px] leading-none">{statusInfo.label}</Badge>
                           </TableCell>
                           <TableCell className="text-right">{formatCurrency(purchaseDoc.grandTotal)}</TableCell>
                           <TableCell className="text-right">
                             <DropdownMenu>
                               <DropdownMenuTrigger asChild>
-                                <Button variant="ghost" size="icon"><MoreHorizontal className="h-4 w-4"/></Button>
+                                <Button variant="ghost" size="icon" className="h-6 w-6"><MoreHorizontal className="h-4 w-4"/></Button>
                               </DropdownMenuTrigger>
                               <DropdownMenuContent align="end">
                                 <DropdownMenuItem asChild>
@@ -472,7 +474,7 @@ export default function PurchaseDocsListPage() {
             </div>
           )}
 
-          <div className="border rounded-md">
+          <div className={cn("border rounded-md", LIST_ROW_STANDARD_CLASS, "[&_td]:whitespace-nowrap")}>
             <Table>
               <TableHeader>
                 <TableRow>
@@ -505,7 +507,7 @@ export default function PurchaseDocsListPage() {
                         <TableCell>
                           <Tooltip>
                             <TooltipTrigger asChild>
-                              <Badge variant={statusInfo.variant} className="cursor-help">
+                              <Badge variant={statusInfo.variant} className="cursor-help h-4 px-1.5 text-[10px] leading-none">
                                 {statusInfo.label}
                               </Badge>
                             </TooltipTrigger>
@@ -522,7 +524,7 @@ export default function PurchaseDocsListPage() {
                         <TableCell className="text-right">
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
-                                <Button variant="ghost" size="icon"><MoreHorizontal className="h-4 w-4"/></Button>
+                                <Button variant="ghost" size="icon" className="h-6 w-6"><MoreHorizontal className="h-4 w-4"/></Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end">
                               <DropdownMenuItem asChild>

@@ -1,3 +1,5 @@
+import 'dart:js_interop';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:web/web.dart' as web;
@@ -17,6 +19,8 @@ class JobPhoto extends StatelessWidget {
     this.topRight,
     this.topLeftColor,
     this.topRightColor,
+    this.fit = BoxFit.cover,
+    this.onTap,
   });
 
   final String? url;
@@ -26,6 +30,8 @@ class JobPhoto extends StatelessWidget {
   final String? topRight;
   final Color? topLeftColor;
   final Color? topRightColor;
+  final BoxFit fit;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -51,23 +57,30 @@ class JobPhoto extends StatelessWidget {
       height: height,
       child: HtmlElementView.fromTagName(
         tagName: 'div',
-        hitTestBehavior: PlatformViewHitTestBehavior.transparent,
+        hitTestBehavior: onTap == null ? PlatformViewHitTestBehavior.transparent : PlatformViewHitTestBehavior.opaque,
         onElementCreated: (element) {
           final host = element as web.HTMLElement;
+          final tap = onTap;
           host.style
             ..position = 'relative'
             ..width = '100%'
             ..height = '100%'
             ..overflow = 'hidden'
-            ..backgroundColor = '#cfd8dc';
+            ..backgroundColor = '#111111'
+            ..pointerEvents = tap == null ? 'none' : 'auto';
           final image = web.HTMLImageElement()..src = storageFileUrl(photoUrl);
           image.style
             ..position = 'absolute'
             ..inset = '0'
             ..width = '100%'
             ..height = '100%'
-            ..objectFit = 'cover'
-            ..display = 'block';
+            ..objectFit = fit == BoxFit.contain ? 'contain' : 'cover'
+            ..display = 'block'
+            ..pointerEvents = tap == null ? 'none' : 'auto'
+            ..cursor = tap == null ? 'default' : 'pointer';
+          if (tap != null) {
+            image.addEventListener('click', (web.Event event) { tap(); }.toJS);
+          }
           host.append(image);
           _badge(host, topLeft, topLeftColor, true);
           _badge(host, topRight, topRightColor, false);

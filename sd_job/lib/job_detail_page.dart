@@ -54,7 +54,12 @@ class JobDetailPage extends StatelessWidget {
                     separatorBuilder: (context, index) => const SizedBox(width: 8),
                     itemBuilder: (context, index) => ClipRRect(
                       borderRadius: BorderRadius.circular(8),
-                      child: JobPhoto(url: job.photos[index], width: 180, height: 140),
+                      child: JobPhoto(
+                        url: job.photos[index],
+                        width: 180,
+                        height: 140,
+                        onTap: () => openJobPhoto(context, job.photos[index]),
+                      ),
                     ),
                   ),
                 ),
@@ -134,7 +139,12 @@ class _ActivityTile extends StatelessWidget {
                 separatorBuilder: (context, index) => const SizedBox(width: 6),
                 itemBuilder: (context, index) => ClipRRect(
                   borderRadius: BorderRadius.circular(6),
-                  child: JobPhoto(url: photos[index], width: 110, height: 88),
+                  child: JobPhoto(
+                    url: photos[index],
+                    width: 110,
+                    height: 88,
+                    onTap: () => openJobPhoto(context, photos[index]),
+                  ),
                 ),
               ),
             ),
@@ -143,6 +153,34 @@ class _ActivityTile extends StatelessWidget {
       ),
     );
   }
+}
+
+void openJobPhoto(BuildContext context, String url) {
+  Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (context) => Scaffold(
+        backgroundColor: Colors.black,
+        appBar: AppBar(
+          backgroundColor: Colors.black,
+          foregroundColor: Colors.white,
+          title: const Text('รูปภาพ'),
+        ),
+        body: LayoutBuilder(
+          builder: (context, constraints) {
+            return InteractiveViewer(
+              minScale: 1,
+              maxScale: 5,
+              child: SizedBox(
+                width: constraints.maxWidth,
+                height: constraints.maxHeight,
+                child: JobPhoto(url: url, fit: BoxFit.contain),
+              ),
+            );
+          },
+        ),
+      ),
+    ),
+  );
 }
 
 Future<void> confirmJobAction(BuildContext context, Staff staff, JobRecord job, JobAction action) async {

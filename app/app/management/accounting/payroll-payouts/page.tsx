@@ -37,7 +37,7 @@ import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Calendar } from "@/components/ui/calendar";
-import { cn } from "@/lib/utils";
+import { cn, sanitizeForFirestore } from "@/lib/utils";
 import type { PayslipNew, AccountingAccount, UserProfile } from "@/lib/types";
 import type { WithId } from "@/firebase/firestore/use-collection";
 import { newPayslipStatusLabel } from "@/lib/ui-labels";
@@ -100,9 +100,9 @@ function PayDialog({
     <Dialog open={true} onOpenChange={(open) => !open && onClose()}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>บันทึกการจ่ายเงินเดือน</DialogTitle>
+          <DialogTitle>ทำการจ่ายเงินเดือน</DialogTitle>
           <DialogDescription>
-            พนักงาน: {payslip.userName} | งวด: {payslip.batchId}
+            พนักงาน: {payslip.userName} | งวด: {payslip.batchId} — เลือกบัญชีที่จะตัดเงิน ระบบจะบันทึกรายจ่ายใน cashbook และหักยอดบัญชีให้อัตโนมัติ
           </DialogDescription>
         </DialogHeader>
         <Form {...form}>
@@ -148,9 +148,9 @@ function PayDialog({
 
             <FormField control={form.control} name="accountId" render={({ field }) => (
               <FormItem>
-                <FormLabel>จากบัญชี (ต้นทาง)</FormLabel>
+                <FormLabel>ตัดจากบัญชีไหน</FormLabel>
                 <Select onValueChange={field.onChange} value={field.value}>
-                  <FormControl><SelectTrigger><SelectValue placeholder="เลือกบัญชีที่ใช้โอนเงิน..."/></SelectTrigger></FormControl>
+                  <FormControl><SelectTrigger><SelectValue placeholder="เลือกบัญชีที่จะตัดเงินเดือน..."/></SelectTrigger></FormControl>
                   <SelectContent>{accounts.map(acc => <SelectItem key={acc.id} value={acc.id}>{acc.name} ({acc.type === 'CASH' ? 'เงินสด' : 'โอน'})</SelectItem>)}</SelectContent>
                 </Select>
                 <FormMessage />
@@ -181,7 +181,7 @@ function PayDialog({
           <Button variant="outline" onClick={onClose} disabled={isSubmitting}>ยกเลิก</Button>
           <Button type="submit" form="payment-form" disabled={isSubmitting}>
             {isSubmitting && <Loader2 className="mr-2 animate-spin"/>}
-            ยืนยันการจ่ายเงิน
+            ยืนยันตัดบัญชีและบันทึก cashbook
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -322,42 +322,75 @@ export default function PayrollPayoutsPage() {
       const payslipRef = doc(db, 'payrollBatches', payrollBatchId, 'payslips', payingPayslip.id);
       const payrollBatchRef = doc(db, 'payrollBatches', payrollBatchId);
 
+      const amount = Math.round(Number(payingPayslip.snapshot?.netPay ?? 0));
+      if (amount <= 0) {
+        toast({ variant: "destructive", title: "ยอดจ่ายต้องมากกว่า 0" });
+        return;
+      }
+
+      const entryRef = doc(db, "accountingEntries", `PAYROLL_${payingPayslip.batchId}_${payingPayslip.id}`);
+
       await runTransaction(db, async (transaction) => {
-        const entryRef = doc(collection(db, 'accountingEntries'));
-        
-        transaction.set(entryRef, {
-          entryType: 'CASH_OUT',
-          entryDate: formData.paidDate,
-          amount: Math.round(payingPayslip.snapshot?.netPay ?? 0),
-          accountId: formData.accountId,
-          paymentMethod: paymentMethod,
-          description: `จ่ายเงินเดือน: ${payingPayslip.userName} งวด ${payingPayslip.batchId}`,
-          sourceDocType: 'PAYSLIP',
-          sourceDocId: payingPayslip.id,
-          sourceDocNo: `PAYSLIP-${payingPayslip.batchId}-${payingPayslip.userId.slice(0, 5)}`,
-          categoryMain: 'ค่าแรง/เงินเดือน',
-          categorySub: 'เงินเดือน',
-          referenceNo: formData.referenceNo,
-          createdAt: serverTimestamp(),
-        });
+        const [payslipSnap, batchSnap, existingEntry] = await Promise.all([
+          transaction.get(payslipRef),
+          transaction.get(payrollBatchRef),
+          transaction.get(entryRef),
+        ]);
+
+        if (!payslipSnap.exists()) {
+          throw new Error("ไม่พบสลิปเงินเดือน");
+        }
+        const currentStatus = payslipSnap.data()?.status;
+        if (currentStatus === "PAID" || existingEntry.exists()) {
+          throw new Error("รายการนี้จ่ายไปแล้ว");
+        }
+        if (currentStatus !== "READY_TO_PAY") {
+          throw new Error("สลิปนี้ยังไม่พร้อมจ่าย");
+        }
+
+        transaction.set(
+          entryRef,
+          sanitizeForFirestore({
+            entryType: "CASH_OUT",
+            entryDate: formData.paidDate,
+            amount,
+            accountId: formData.accountId,
+            paymentMethod,
+            description: `จ่ายเงินเดือน: ${payingPayslip.userName} งวด ${payingPayslip.batchId}`,
+            sourceDocId: payingPayslip.id,
+            sourceDocNo: `PAYSLIP-${payingPayslip.batchId}-${payingPayslip.userId.slice(0, 5)}`,
+            categoryMain: "ค่าแรง/เงินเดือน",
+            categorySub: "เงินเดือน",
+            referenceNo: formData.referenceNo || "",
+            counterpartyNameSnapshot: payingPayslip.userName,
+            createdAt: serverTimestamp(),
+            createdByUid: profile.uid,
+            createdByName: profile.displayName,
+          })
+        );
 
         transaction.update(payslipRef, {
-          status: 'PAID',
+          status: "PAID",
           paidAt: serverTimestamp(),
           paidByUid: profile.uid,
           paidByName: profile.displayName,
-          paymentMethod: paymentMethod,
+          paymentMethod,
           accountId: formData.accountId,
           accountingEntryId: entryRef.id,
         });
 
-        transaction.update(payrollBatchRef, {
-          'statusSummary.readyCount': increment(-1),
-          'statusSummary.paidCount': increment(1),
-        });
+        if (batchSnap.exists()) {
+          transaction.update(payrollBatchRef, {
+            "statusSummary.readyCount": increment(-1),
+            "statusSummary.paidCount": increment(1),
+          });
+        }
       });
 
-      toast({ title: 'บันทึกการจ่ายเงินเดือนสำเร็จ' });
+      toast({
+        title: "ทำการจ่ายสำเร็จ",
+        description: `บันทึกใน cashbook และตัด ${formatCurrency(amount)} บาท จากบัญชี ${account.name} แล้ว`,
+      });
       setPayingPayslip(null);
 
     } catch (e: any) {
@@ -452,7 +485,7 @@ export default function PayrollPayoutsPage() {
                     <TableCell className="text-right">
                       {p.status === 'READY_TO_PAY' ? (
                         <Button size="sm" onClick={() => setPayingPayslip(p)} disabled={p.snapshot.netPay <= 0} className="bg-green-700 hover:bg-green-800">
-                          <HandCoins className="mr-2 h-4 w-4"/> บันทึกการจ่าย
+                          <HandCoins className="mr-2 h-4 w-4"/> ทำการจ่าย
                         </Button>
                       ) : (
                         <div className="flex flex-col items-end gap-0.5">

@@ -22,7 +22,27 @@ String storageFileUrl(String url) {
   ];
   var out = url;
   for (final bucket in legacy) {
-    out = out.replaceAll(bucket, storageBucketName);
+    out = out.replaceAll('/b/$bucket/', '/b/$storageBucketName/');
   }
   return out;
+}
+
+/// Singapore copy first, then the URL stored on the job if it still points at the old bucket.
+List<String> storagePhotoUrls(String url) {
+  final trimmed = url.trim();
+  final rewritten = storageFileUrl(trimmed);
+  if (rewritten == trimmed) return [trimmed];
+  return [rewritten, trimmed];
+}
+
+/// Object path inside a Firebase download URL, such as `jobs/temp/photo.jpg`.
+String? storageObjectPath(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null) return null;
+  final segments = uri.pathSegments;
+  final index = segments.indexOf('o');
+  if (index < 0 || index + 1 >= segments.length) return null;
+  final path = segments.sublist(index + 1).join('/');
+  if (path.isEmpty) return null;
+  return path;
 }

@@ -1,6 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
-import 'data_location.dart';
 import 'job_record.dart';
 
 JobRecord jobFromDoc(String id, Map<String, dynamic> data) {
@@ -36,7 +35,7 @@ JobRecord jobFromDoc(String id, Map<String, dynamic> data) {
 
   final photos = <String>[
     for (final item in (data['photos'] as List?) ?? const [])
-      if (item is String && item.trim().isNotEmpty) storageFileUrl(item.trim()),
+      if (item is String && item.trim().isNotEmpty) item.trim(),
   ];
 
   return JobRecord(

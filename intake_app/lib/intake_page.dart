@@ -6,6 +6,8 @@ import 'package:image_picker/image_picker.dart';
 
 import 'access.dart';
 import 'data_location.dart';
+import 'new_customer_page.dart';
+import 'photo_bytes.dart';
 
 class IntakeCustomer {
   const IntakeCustomer({
@@ -13,19 +15,26 @@ class IntakeCustomer {
     required this.name,
     required this.phone,
     this.taxName,
+    this.phones = const [],
   });
 
   final String id;
   final String name;
   final String phone;
   final String? taxName;
+  final List<String> phones;
 
   bool matches(String query) {
     final q = query.trim().toLowerCase();
     if (q.isEmpty) return true;
+    final digits = q.replaceAll(RegExp(r'\D'), '');
+    final numbers = [phone, ...phones];
+    if (digits.length >= 3 && numbers.any((number) => number.replaceAll(RegExp(r'\D'), '').contains(digits))) {
+      return true;
+    }
     return name.toLowerCase().contains(q) ||
         (taxName ?? '').toLowerCase().contains(q) ||
-        phone.toLowerCase().contains(q);
+        numbers.any((number) => number.toLowerCase().contains(q));
   }
 }
 
@@ -140,12 +149,10 @@ class _IntakePageState extends State<IntakePage> {
       for (var i = 0; i < _photos.length; i++) {
         final photo = _photos[i];
         final bytes = await photo.readAsBytes();
+        final stored = prepareStoredPhoto(bytes);
         final name = '${DateTime.now().millisecondsSinceEpoch}-$i.jpg';
         final ref = appStorage.ref('jobs/temp/$name');
-        await ref.putData(
-          bytes,
-          SettableMetadata(contentType: photo.mimeType ?? 'image/jpeg'),
-        );
+        await ref.putData(stored.bytes, SettableMetadata(contentType: stored.contentType));
         urls.add(await ref.getDownloadURL());
       }
 
@@ -240,6 +247,10 @@ class _IntakePageState extends State<IntakePage> {
                     ? (doc.data()['name'] as String).trim()
                     : doc.id,
                 phone: (doc.data()['phone'] as String?) ?? '',
+                phones: [
+                  for (final number in doc.data()['phones'] as List<dynamic>? ?? const [])
+                    if (number is String && number.trim().isNotEmpty) number.trim(),
+                ],
                 taxName: (doc.data()['taxName'] as String?)?.trim(),
               ),
           ];
@@ -480,9 +491,27 @@ class _CustomerSheetState extends State<_CustomerSheet> {
               onChanged: (_) => setState(() {}),
             ),
             const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () async {
+                  final created = await Navigator.of(context).push<IntakeCustomer>(
+                    MaterialPageRoute(
+                      builder: (_) => NewCustomerPage(
+                        customers: widget.customers,
+                        initialPhone: _search.text,
+                      ),
+                    ),
+                  );
+                  if (created != null && context.mounted) Navigator.pop(context, created);
+                },
+                icon: const Icon(Icons.person_add_alt_1),
+                label: const Text('เพิ่มลูกค้าใหม่'),
+              ),
+            ),
             Expanded(
               child: filtered.isEmpty
-                  ? const Center(child: Text('ไม่พบข้อมูลลูกค้า'))
+                  ? const Center(child: Text('ไม่พบข้อมูลลูกค้า กดเพิ่มลูกค้าใหม่ได้ถ้าเบอร์นี้ยังไม่มีในระบบ'))
                   : ListView.separated(
                       itemCount: filtered.length,
                       separatorBuilder: (_, _) => const Divider(height: 1),
