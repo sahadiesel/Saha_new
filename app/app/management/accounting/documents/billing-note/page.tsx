@@ -21,7 +21,9 @@ import { format, startOfMonth, endOfMonth, subMonths, addMonths } from 'date-fns
 import {
   type BillingTableRow,
   billingDocLineLabel,
-  explodeSeparateSubRows,
+  explodeBillingTableRows,
+  billingRowDisplayKey,
+  billingRowBillCount,
   billingRowUiStatus,
   billingSignedGrandTotal,
   billingRowPreviewItems,
@@ -42,7 +44,7 @@ import {
   saveBillingRunCreatedNote,
   clearBillingNoteLinks,
   expandUngroupedSeparateGroups,
-  billingRowIsEmptySplitParent,
+  fetchBillingNoteInvoiceMap,
   billingRowsDetachSharedNoteDisplay,
   applyBillingNoteTitlesToRows,
   applyBillingNoteTitle,
@@ -251,15 +253,6 @@ function BillingNoteBatchTab() {
         };
       });
 
-      const finalData = applyBillingNoteTitlesToRows(
-        billingRowsDetachSharedNoteDisplay(
-          rowsBeforeExplode
-            .flatMap((row) => explodeSeparateSubRows(row))
-            .filter((row) => !billingRowIsEmptySplitParent(row))
-        ),
-        activeBillingRun?.billingNoteTitles
-      );
-
       const noteIds = new Set<string>();
       for (const notes of Object.values(activeBillingRun?.createdBillingNotes || {})) {
         if (notes?.main) noteIds.add(notes.main);
@@ -267,20 +260,15 @@ function BillingNoteBatchTab() {
           if (sid) noteIds.add(sid);
         }
       }
-      const noteNoById: Record<string, string> = {};
-      await Promise.all(
-        Array.from(noteIds).map(async (id) => {
-          try {
-            const snap = await getDoc(doc(db, "documents", id));
-            if (snap.exists()) {
-              const no = String((snap.data() as Document).docNo || "").trim();
-              if (no) noteNoById[id] = no;
-            }
-          } catch {
-            /* ignore missing note */
-          }
-        })
+      const { noteNoById, noteInvoiceIds } = await fetchBillingNoteInvoiceMap(db, noteIds);
+
+      const finalData = applyBillingNoteTitlesToRows(
+        billingRowsDetachSharedNoteDisplay(
+          rowsBeforeExplode.flatMap((row) => explodeBillingTableRows(row, monthId, noteInvoiceIds))
+        ),
+        activeBillingRun?.billingNoteTitles
       );
+
       setBillingNoteNoById(noteNoById);
       setCustomerData(finalData);
     } catch (error: any) {
@@ -776,7 +764,7 @@ function BillingNoteBatchTab() {
 
     for (const data of customerData) {
       const st = billingRowUiStatus(data);
-      if (st === "created") {
+      if (st === "created" || st === "deferred") {
         skippedCount++;
         continue;
       }
@@ -927,11 +915,12 @@ function BillingNoteBatchTab() {
   };
 
   const summary = useMemo(() => {
-    const totalCustomers = customerData.length;
-    const totalInvoices = customerData.reduce((sum, d) => sum + d.includedInvoices.length + d.deferredInvoices.length + Object.values(d.separateGroups).flat().length, 0);
-    const totalAmount = customerData.reduce((sum, d) => sum + d.totalIncludedAmount, 0);
-    const deferredCount = customerData.reduce((sum, d) => sum + d.deferredInvoices.length, 0);
-    const separateCount = customerData.reduce((sum, d) => sum + Object.values(d.separateGroups).flat().length, 0);
+    const billable = customerData.filter((d) => !d.isDeferredRow);
+    const totalCustomers = new Set(billable.map((d) => billingTargetBucket(d))).size;
+    const totalInvoices = billable.reduce((sum, d) => sum + billingRowBillCount(d), 0);
+    const totalAmount = billable.reduce((sum, d) => sum + d.totalIncludedAmount, 0);
+    const deferredCount = customerData.filter((d) => d.isDeferredRow).reduce((sum, d) => sum + billingRowBillCount(d), 0);
+    const separateCount = customerData.filter((d) => d.splitInvoiceGroupKey && !d.isRemainderRow).reduce((sum, d) => sum + billingRowBillCount(d), 0);
     return { totalCustomers, totalInvoices, totalAmount, deferredCount, separateCount };
   }, [customerData]);
 
@@ -992,12 +981,10 @@ function BillingNoteBatchTab() {
                     const canCreate = billingRowCanCreateNote(data);
                     const previewItems = billingRowPreviewItems(data);
                     const noteNos = billingRowNoteNumbers(data, billingNoteNoById);
-                    const billCount =
-                      data.includedInvoices.length +
-                      data.deferredInvoices.length +
-                      Object.values(data.separateGroups).flat().length;
+                    const billCount = billingRowBillCount(data);
+                    const deferredInv = data.isDeferredRow ? data.includedInvoices[0] : null;
                     return (
-                    <TableRow key={data.customer.id} className="hover:bg-muted/30 transition-colors">
+                    <TableRow key={billingRowDisplayKey(data)} className="hover:bg-muted/30 transition-colors">
                       <TableCell className="align-middle" onClick={(e) => e.stopPropagation()}>
                         <Checkbox
                           checked={selectedBucketIds.includes(data.customer.id)}
@@ -1014,8 +1001,24 @@ function BillingNoteBatchTab() {
                       <TableCell className="font-semibold">
                         <div className="flex items-center gap-2 flex-wrap">
                           {data.customer.useTax ? (data.customer.taxName || data.customer.name) : data.customer.name}
-                          {data.splitInvoiceGroupKey && (
+                          {data.isDeferredRow && (
+                            <Badge variant="outline" className="text-[10px] h-5 border-slate-300 text-slate-600">
+                              เลื่อน
+                            </Badge>
+                          )}
+                          {data.isRemainderRow && (
+                            <Badge variant="outline" className="text-[10px] h-5 border-amber-300 text-amber-700">
+                              ค้างวางบิล
+                            </Badge>
+                          )}
+                          {data.splitInvoiceGroupKey && !data.isRemainderRow && (
                             <Badge variant="secondary" className="text-[10px] h-5">แยก</Badge>
+                          )}
+                          {deferredInv?.docNo && (
+                            <span className="text-xs font-normal text-muted-foreground">
+                              {deferredInv.docNo}
+                              {deferredInv.docDate ? ` · ${deferredInv.docDate}` : ""}
+                            </span>
                           )}
                           {(data.mergedFollowerCount ?? 0) > 0 && (
                             <Badge variant="outline" className="text-[10px] h-5 border-primary/40 text-primary">
@@ -1041,6 +1044,10 @@ function BillingNoteBatchTab() {
                       <TableCell>
                         {rowStatus === "created" ? (
                           <Badge variant="default" className="bg-green-600">สร้างแล้ว</Badge>
+                        ) : rowStatus === "deferred" ? (
+                          <Badge variant="outline" className="text-slate-700 border-slate-200 bg-slate-50">
+                            เลื่อนไป {data.deferredUntilMonth || "เดือนถัดไป"}
+                          </Badge>
                         ) : rowStatus === "pending" ? (
                           <Badge variant="outline" className="text-amber-600 border-amber-200 bg-amber-50">รอดำเนินการ</Badge>
                         ) : (

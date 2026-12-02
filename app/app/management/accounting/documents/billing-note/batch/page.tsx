@@ -29,7 +29,9 @@ import {
   billingRowCollectBucketInvoices,
   billingInvoicesForNoteCreate,
   billingRowFallbackCustomer,
-  explodeSeparateSubRows,
+  explodeBillingTableRows,
+  billingRowDisplayKey,
+  billingRowBillCount,
   loadUnpaidBillingInvoicesForMonth,
   isInvoiceDeferredInMonth,
   customerForBillingNoteDocument,
@@ -38,7 +40,7 @@ import {
   saveBillingRunCreatedNote,
   clearBillingNoteLinks,
   expandUngroupedSeparateGroups,
-  billingRowIsEmptySplitParent,
+  fetchBillingNoteInvoiceMap,
   billingRowsDetachSharedNoteDisplay,
   applyBillingNoteTitlesToRows,
   applyBillingNoteTitle,
@@ -212,12 +214,19 @@ export default function BatchBillingNotePage() {
         };
       });
 
+      const noteIds = new Set<string>();
+      for (const notes of Object.values(activeBillingRun?.createdBillingNotes || {})) {
+        if (notes?.main) noteIds.add(notes.main);
+        for (const sid of Object.values(notes?.separate || {})) {
+          if (sid) noteIds.add(sid);
+        }
+      }
+      const { noteInvoiceIds } = await fetchBillingNoteInvoiceMap(db, noteIds);
+
       setCustomerData(
         applyBillingNoteTitlesToRows(
           billingRowsDetachSharedNoteDisplay(
-            rowsBeforeExplode
-              .flatMap((row) => explodeSeparateSubRows(row))
-              .filter((row) => !billingRowIsEmptySplitParent(row))
+            rowsBeforeExplode.flatMap((row) => explodeBillingTableRows(row, monthId, noteInvoiceIds))
           ),
           activeBillingRun?.billingNoteTitles
         )
@@ -544,7 +553,7 @@ export default function BatchBillingNotePage() {
 
     for (const data of customerData) {
       const st = billingRowUiStatus(data);
-      if (st === "created") {
+      if (st === "created" || st === "deferred") {
         skippedCount++;
         continue;
       }
@@ -694,14 +703,14 @@ export default function BatchBillingNotePage() {
   };
 
   const summary = useMemo(() => {
-    const totalCustomers = customerData.length;
-    const totalInvoices = customerData.reduce((sum, d) => sum + d.includedInvoices.length + d.deferredInvoices.length + Object.values(d.separateGroups).flat().length, 0);
-    const totalAmount = customerData.reduce((sum, d) => sum + d.totalIncludedAmount, 0);
-    const deferredCount = customerData.reduce((sum, d) => sum + d.deferredInvoices.length, 0);
-    const separateCount = customerData.reduce(
-      (sum, d) => sum + (d.splitInvoiceGroupKey ? d.includedInvoices.length : 0),
-      0
-    );
+    const billable = customerData.filter((d) => !d.isDeferredRow);
+    const totalCustomers = new Set(billable.map((d) => billingTargetBucket(d))).size;
+    const totalInvoices = billable.reduce((sum, d) => sum + billingRowBillCount(d), 0);
+    const totalAmount = billable.reduce((sum, d) => sum + d.totalIncludedAmount, 0);
+    const deferredCount = customerData.filter((d) => d.isDeferredRow).reduce((sum, d) => sum + billingRowBillCount(d), 0);
+    const separateCount = customerData
+      .filter((d) => d.splitInvoiceGroupKey && !d.isRemainderRow)
+      .reduce((sum, d) => sum + billingRowBillCount(d), 0);
 
     return { totalCustomers, totalInvoices, totalAmount, deferredCount, separateCount };
   }, [customerData]);
@@ -744,24 +753,29 @@ export default function BatchBillingNotePage() {
                   const canEditGrouping = billingRowCanEditGrouping(data, customerData);
                   const canCreate = billingRowCanCreateNote(data);
                   const previewItems = billingRowPreviewItems(data);
+                  const deferredInv = data.isDeferredRow ? data.includedInvoices[0] : null;
                   return (
-                  <Fragment key={data.customer.id}>
+                  <Fragment key={billingRowDisplayKey(data)}>
                     <TableRow>
                       <TableCell className="font-medium">
                         {data.customer.useTax ? (data.customer.taxName || data.customer.name) : data.customer.name}
-                        {data.splitInvoiceGroupKey ? (
+                        {data.isDeferredRow ? (
+                          <Badge variant="outline" className="ml-2 text-[10px]">เลื่อน {deferredInv?.docNo || ""}</Badge>
+                        ) : data.isRemainderRow ? (
+                          <Badge variant="outline" className="ml-2 text-[10px]">ค้างวางบิล</Badge>
+                        ) : data.splitInvoiceGroupKey ? (
                           <Badge variant="secondary" className="ml-2 text-[10px]">แยก</Badge>
                         ) : null}
                       </TableCell>
                       <TableCell>
-                        {data.includedInvoices.length +
-                          data.deferredInvoices.length +
-                          Object.values(data.separateGroups).flat().length}
+                        {billingRowBillCount(data)}
                       </TableCell>
                       <TableCell>฿{formatCurrency(data.totalIncludedAmount)}</TableCell>
                       <TableCell>
                         {rowStatus === "created" ? (
                           <Badge variant="default">สร้างแล้ว</Badge>
+                        ) : rowStatus === "deferred" ? (
+                          <Badge variant="outline">เลื่อนไป {data.deferredUntilMonth || "เดือนถัดไป"}</Badge>
                         ) : rowStatus === "pending" ? (
                           <Badge variant="outline">รอดำเนินการ</Badge>
                         ) : (

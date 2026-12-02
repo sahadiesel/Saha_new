@@ -86,6 +86,11 @@ export interface BillingTableRow {
   splitSubgroupKeys?: string[];
   warnings?: string[];
   mergedFollowerCount?: number;
+  /** แถวที่แสดงบิลถูกเลื่อนไปเดือนถัดไป */
+  isDeferredRow?: boolean;
+  deferredUntilMonth?: string;
+  /** บิลที่ยังไม่อยู่ในใบวางบิลของแถวหลัก (ค้างสร้าง) */
+  isRemainderRow?: boolean;
 }
 
 export function bucketHasAnyCreatedNote(n?: BillingCreatedNotes | null): boolean {
@@ -258,6 +263,129 @@ export function explodeSeparateSubRows(row: BillingTableRow): BillingTableRow[] 
   return [mainRow, ...subRows];
 }
 
+function cloneBillingRowCustomer(row: BillingTableRow, virtualId: string): Customer {
+  return { ...row.customer, id: virtualId } as Customer;
+}
+
+function invoicesOnCreatedNote(
+  invoices: Document[],
+  noteId: string | undefined,
+  noteInvoiceIds?: Record<string, string[]>
+): { billed: Document[]; leftover: Document[] } {
+  if (!noteId) return { billed: [], leftover: invoices };
+  const listed = noteInvoiceIds?.[noteId];
+  if (listed && listed.length > 0) {
+    const onNote = new Set(listed.map(String));
+    return {
+      billed: invoices.filter((inv) => onNote.has(inv.id)),
+      leftover: invoices.filter((inv) => !onNote.has(inv.id)),
+    };
+  }
+  return {
+    billed: invoices.filter((inv) => String(inv.billingNoteId || "").trim() === noteId),
+    leftover: invoices.filter((inv) => String(inv.billingNoteId || "").trim() !== noteId),
+  };
+}
+
+/** แยกแถวเลื่อน / บิลค้างที่ยังไม่ได้อยู่ในใบวางบิล ออกจากแถวที่สร้างแล้ว */
+export function explodeDeferredAndUnbilledRows(
+  row: BillingTableRow,
+  monthId: string,
+  noteInvoiceIds?: Record<string, string[]>
+): BillingTableRow[] {
+  if (row.splitInvoiceGroupKey || row.isDeferredRow || row.isRemainderRow) {
+    return [row];
+  }
+
+  const bucket = billingTargetBucket(row);
+  const nextMonth = shiftBillingMonthId(monthId, 1);
+  const out: BillingTableRow[] = [];
+
+  const { billed, leftover } = invoicesOnCreatedNote(
+    row.includedInvoices,
+    row.createdNoteIds?.main,
+    noteInvoiceIds
+  );
+
+  const hasBilled = billed.length > 0;
+  const mainInvoices = hasBilled ? billed : leftover;
+  const remainderInvoices = hasBilled ? leftover : [];
+
+  if (mainInvoices.length > 0 || (row.splitSubgroupKeys?.length ?? 0) > 0) {
+    out.push({
+      ...row,
+      includedInvoices: mainInvoices,
+      deferredInvoices: [],
+      totalIncludedAmount: mainInvoices.reduce((s, i) => s + billingSignedGrandTotal(i), 0),
+      createdNoteIds: hasBilled ? row.createdNoteIds : undefined,
+    });
+  }
+
+  if (remainderInvoices.length > 0) {
+    out.push({
+      ...row,
+      customer: cloneBillingRowCustomer(row, `${bucket}::open`),
+      includedInvoices: remainderInvoices,
+      deferredInvoices: [],
+      separateGroups: {},
+      totalIncludedAmount: remainderInvoices.reduce((s, i) => s + billingSignedGrandTotal(i), 0),
+      createdNoteIds: undefined,
+      parentBillingNotesSnapshot: row.createdNoteIds,
+      mergedFollowerCount: 0,
+      splitSubgroupKeys: undefined,
+      billingTargetBucketId: bucket,
+      splitInvoiceGroupKey: "ค้าง",
+      isRemainderRow: true,
+    });
+  }
+
+  for (const inv of row.deferredInvoices) {
+    const until = String(inv.billingDeferUntilMonth || "").trim() || nextMonth;
+    out.push({
+      ...row,
+      customer: cloneBillingRowCustomer(row, `${bucket}::defer::${inv.id}`),
+      includedInvoices: [inv],
+      deferredInvoices: [inv],
+      separateGroups: {},
+      totalIncludedAmount: billingSignedGrandTotal(inv),
+      createdNoteIds: undefined,
+      parentBillingNotesSnapshot: row.createdNoteIds,
+      mergedFollowerCount: 0,
+      splitSubgroupKeys: undefined,
+      billingTargetBucketId: bucket,
+      splitInvoiceGroupKey: undefined,
+      isDeferredRow: true,
+      deferredUntilMonth: until,
+    });
+  }
+
+  return out.length > 0 ? out : [row];
+}
+
+export function explodeBillingTableRows(
+  row: BillingTableRow,
+  monthId: string,
+  noteInvoiceIds?: Record<string, string[]>
+): BillingTableRow[] {
+  return explodeSeparateSubRows(row)
+    .flatMap((part) => explodeDeferredAndUnbilledRows(part, monthId, noteInvoiceIds))
+    .filter((part) => part.isDeferredRow || part.includedInvoices.length > 0 || !billingRowIsEmptySplitParent(part));
+}
+
+export function billingRowDisplayKey(row: BillingTableRow): string {
+  if (row.isDeferredRow) {
+    return `${billingTargetBucket(row)}::defer::${row.includedInvoices[0]?.id || row.customer.id}`;
+  }
+  if (row.isRemainderRow || row.splitInvoiceGroupKey) {
+    return `${billingTargetBucket(row)}::split::${row.splitInvoiceGroupKey}`;
+  }
+  return billingTargetBucket(row);
+}
+
+export function billingRowBillCount(row: BillingTableRow): number {
+  return row.includedInvoices.length;
+}
+
 export function billingNoteIdsOnInvoices(invoices: Document[]): string[] {
   const ids: string[] = [];
   for (const inv of invoices) {
@@ -296,12 +424,16 @@ export function billingRowResolvedNotes(row: BillingTableRow): BillingCreatedNot
 }
 
 /** สถานะแสดงผลแถว (หลัง explode) */
-export function billingRowUiStatus(row: BillingTableRow): 'created' | 'pending' | 'empty' {
+export function billingRowUiStatus(
+  row: BillingTableRow
+): "created" | "pending" | "empty" | "deferred" {
+  if (row.isDeferredRow) return "deferred";
+
   const notes = billingRowResolvedNotes(row);
 
   if (row.splitInvoiceGroupKey) {
-    if (notes?.main) return 'created';
-    return row.includedInvoices.length > 0 ? 'pending' : 'empty';
+    if (notes?.main) return "created";
+    return row.includedInvoices.length > 0 ? "pending" : "empty";
   }
 
   const needMain = row.includedInvoices.length > 0;
@@ -331,6 +463,7 @@ export function billingRowIsMergeLocked(row: BillingTableRow): boolean {
 
 /** เลือกแถวเพื่อรวมกลุ่มได้ (รอดำเนินการ / ไม่มีรายการในแถวแต่ยังไม่ปิดงาน) */
 export function billingRowIsMergeSelectable(row: BillingTableRow): boolean {
+  if (row.isDeferredRow) return false;
   const st = billingRowUiStatus(row);
   return st === "pending" || st === "empty";
 }
@@ -424,6 +557,7 @@ export function billingClearSeparateForBuckets(
 
 /** แถวนี้กดสร้างใบวางบิลได้หรือไม่ */
 export function billingRowCanCreateNote(row: BillingTableRow): boolean {
+  if (row.isDeferredRow) return false;
   const status = billingRowUiStatus(row);
   if (status !== "pending") return false;
   if (row.splitInvoiceGroupKey) {
@@ -507,29 +641,54 @@ export function billingRowMatchesTarget(
   return targetBucket === rowBucket && targetSplit === rowSplit;
 }
 
-function canRollInDeferredInvoice(
-  inv: Document,
-  monthId: string,
-  fromPreviousRun = false
-): boolean {
-  if (["PAID", "CANCELLED", "REJECTED"].includes(inv.status)) return false;
-  if (String(inv.billingNoteId || "").trim()) return false;
+function isClosedBillingSource(inv: Document): boolean {
+  return ["PAID", "CANCELLED", "REJECTED"].includes(inv.status);
+}
+
+async function billingNoteActuallyIncludesInvoice(db: Firestore, inv: Document): Promise<boolean> {
+  const noteId = String(inv.billingNoteId || "").trim();
+  if (!noteId) return false;
+  try {
+    const snap = await getDoc(doc(db, "documents", noteId));
+    if (!snap.exists()) return false;
+    const data = snap.data() as Document;
+    if (data.status === "CANCELLED") return false;
+    return (data.invoiceIds || []).map(String).includes(inv.id);
+  } catch {
+    return false;
+  }
+}
+
+function canRollInDeferredInvoice(inv: Document, monthId: string, fromPreviousRun = false): boolean {
+  if (isClosedBillingSource(inv)) return false;
   const until = String(inv.billingDeferUntilMonth || "").trim();
   if (until && until > monthId) return false;
   if (fromPreviousRun) return true;
-  return isUnpaidBillingCandidate(inv);
+  return isUnpaidBillingCandidate(inv) || Boolean(until);
 }
 
 /** บิลที่ถูกเลื่อนมาวางเดือน monthId — จากฟิลด์เอกสาร + รันเดือนก่อน (กรณีฟิลด์ไม่ถูกเขียน) */
 export async function fetchDeferredRollInDocuments(db: Firestore, monthId: string): Promise<Document[]> {
   const byId = new Map<string, Document>();
 
+  const addIfEligible = async (inv: Document, fromPreviousRun: boolean) => {
+    if (byId.has(inv.id)) return;
+    if (!canRollInDeferredInvoice(inv, monthId, fromPreviousRun)) return;
+    if (await billingNoteActuallyIncludesInvoice(db, inv)) return;
+    const staleNote = String(inv.billingNoteId || "").trim();
+    byId.set(
+      inv.id,
+      staleNote
+        ? ({ ...inv, billingNoteId: undefined, billingNoteNo: undefined } as Document)
+        : inv
+    );
+  };
+
   try {
     const q = query(collection(db, "documents"), where("billingDeferUntilMonth", "==", monthId));
     const snap = await getDocs(q);
     for (const d of snap.docs) {
-      const inv = { id: d.id, ...d.data() } as Document;
-      if (canRollInDeferredInvoice(inv, monthId)) byId.set(inv.id, inv);
+      await addIfEligible({ id: d.id, ...d.data() } as Document, true);
     }
   } catch {
     /* query อาจพลาดได้ — ยังดึงจากรันเดือนก่อน */
@@ -545,11 +704,9 @@ export async function fetchDeferredRollInDocuments(db: Firestore, monthId: strin
         .map(([id]) => id);
       await Promise.all(
         ids.map(async (id) => {
-          if (byId.has(id)) return;
           const d = await getDoc(doc(db, "documents", id));
           if (!d.exists()) return;
-          const inv = { id: d.id, ...d.data() } as Document;
-          if (canRollInDeferredInvoice(inv, monthId, true)) byId.set(inv.id, inv);
+          await addIfEligible({ id: d.id, ...d.data() } as Document, true);
         })
       );
     }
@@ -558,6 +715,29 @@ export async function fetchDeferredRollInDocuments(db: Firestore, monthId: strin
   }
 
   return Array.from(byId.values());
+}
+
+export async function fetchBillingNoteInvoiceMap(
+  db: Firestore,
+  noteIds: Iterable<string>
+): Promise<{ noteNoById: Record<string, string>; noteInvoiceIds: Record<string, string[]> }> {
+  const noteNoById: Record<string, string> = {};
+  const noteInvoiceIds: Record<string, string[]> = {};
+  await Promise.all(
+    Array.from(new Set(Array.from(noteIds).map((id) => id.trim()).filter(Boolean))).map(async (id) => {
+      try {
+        const snap = await getDoc(doc(db, "documents", id));
+        if (!snap.exists()) return;
+        const data = snap.data() as Document;
+        const no = String(data.docNo || "").trim();
+        if (no) noteNoById[id] = no;
+        noteInvoiceIds[id] = (data.invoiceIds || []).map(String);
+      } catch {
+        /* ignore missing note */
+      }
+    })
+  );
+  return { noteNoById, noteInvoiceIds };
 }
 
 /**
@@ -581,25 +761,33 @@ export async function healBillingDeferUntilMonth(
   }
 ): Promise<Document[]> {
   const nextMonthId = shiftBillingMonthId(args.monthId, 1);
-  const updates: { id: string; until: string }[] = [];
+  const updates: { id: string; until: string; clearStaleNote: boolean }[] = [];
 
   const nextDocs = args.invoices.map((inv) => {
     const markedHere = Boolean(args.billingRun?.deferredInvoices?.[inv.id]);
     const until = String(inv.billingDeferUntilMonth || "").trim();
+    const docMonth = String(inv.docDate || "").slice(0, 7);
+    const rolledIn = Boolean(docMonth && docMonth < args.monthId);
     if (markedHere && (!until || until <= args.monthId)) {
-      updates.push({ id: inv.id, until: nextMonthId });
+      updates.push({ id: inv.id, until: nextMonthId, clearStaleNote: false });
       return { ...inv, billingDeferUntilMonth: nextMonthId };
     }
-    const docMonth = String(inv.docDate || "").slice(0, 7);
-    if (
-      !until &&
-      !markedHere &&
-      docMonth &&
-      docMonth < args.monthId &&
-      canRollInDeferredInvoice(inv, args.monthId)
-    ) {
-      updates.push({ id: inv.id, until: args.monthId });
-      return { ...inv, billingDeferUntilMonth: args.monthId };
+    if (rolledIn) {
+      const needUntil = !until || until < args.monthId;
+      const needClearNote = Boolean(String(inv.billingNoteId || "").trim());
+      if (needUntil || needClearNote) {
+        updates.push({
+          id: inv.id,
+          until: until && until >= args.monthId ? until : args.monthId,
+          clearStaleNote: needClearNote,
+        });
+      }
+      return {
+        ...inv,
+        billingDeferUntilMonth: until && until >= args.monthId ? until : args.monthId,
+        billingNoteId: undefined,
+        billingNoteNo: undefined,
+      };
     }
     return inv;
   });
@@ -608,10 +796,15 @@ export async function healBillingDeferUntilMonth(
   try {
     const batch = writeBatch(db);
     for (const u of updates) {
-      batch.update(doc(db, "documents", u.id), {
+      const patch: Record<string, unknown> = {
         billingDeferUntilMonth: u.until,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (u.clearStaleNote) {
+        patch.billingNoteId = deleteField();
+        patch.billingNoteNo = deleteField();
+      }
+      batch.update(doc(db, "documents", u.id), patch);
     }
     await batch.commit();
   } catch {
